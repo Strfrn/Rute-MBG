@@ -451,6 +451,28 @@
 .ex-row { display: flex; justify-content: space-between; gap: 10px; }
 .ex-row span:last-child { text-align: right; }
 
+.side-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+  font-size: 11.5px;
+  border-top: 1px solid var(--line);
+}
+.side-table th, .side-table td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.side-table th {
+  color: var(--mute);
+  font-weight: 600;
+  font-size: 11px;
+}
+.side-table td:first-child {
+  color: var(--mute);
+}
+
 /* ---------- Blockade Badge Marker ---------- */
 .blockage-badge {
   position: relative;

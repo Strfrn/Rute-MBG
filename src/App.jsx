@@ -5,11 +5,11 @@ import {
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import './App.css';
-import { buildGraph, haversine } from './algorithms/graph.js';
+import { buildGraph, haversine, VEHICLE_SPEED_KMH } from './algorithms/graph.js';
 import { largestComponent, snapPoint } from './algorithms/snap.js';
 import { applyBlockages, makeBlockage } from './algorithms/blockage.js';
 import { dijkstraTrace } from './algorithms/dijkstra.js';
-import { dijkstraGoalTrace } from './algorithms/dijkstraGoalDirected.js';
+import { dijkstraDialTrace } from './algorithms/dijkstraDial.js';
 
 const LEG_COLORS = [
   '#2563eb', '#ea580c', '#16a34a', '#7c3aed',
@@ -102,14 +102,14 @@ function makeBlockagePin(label) {
 }
 
 // Hitung rute terbaik murni menggunakan Dijkstra (Greedy Nearest via Dijkstra, tanpa TSP).
-// mode 'pre': Baseline (f = g(v)) | mode 'post': Peningkatan (Goal-Directed f = g(v) + h(v))
+// mode 'pre': Baseline (MinHeap) | mode 'post': Peningkatan (Dial's Bucket Queue)
 function solve(base, blockages, mode = 'pre') {
   const { g, places, nodes } = base;
   const adj = applyBlockages(g.adj, g.coords, blockages);
   const co = id => g.coords.get(id);
   const runDijkstra = (start, targets, key) =>
     mode === 'post'
-      ? dijkstraGoalTrace(adj, g.coords, start, targets, key)
+      ? dijkstraDialTrace(adj, start, targets, key)
       : dijkstraTrace(adj, start, targets, key);
   const result = {};
   let unreachable = [];
@@ -481,7 +481,7 @@ export default function App() {
   const [data, setData] = useState(null);
   const [fileData, setFileData] = useState(null);
   const [scenario, setScenario] = useState('s1'); // 's1' = 1 sekolah | 's2' = 4 sekolah | 's3' = 10 sekolah
-  const [objective, setObjective] = useState('dist');
+  const [objective] = useState('dist');
   const [active, setActive] = useState(null);
   const [flyTarget, setFlyTarget] = useState(null);
   const [drawn, setDrawn] = useState(0);
@@ -556,7 +556,7 @@ export default function App() {
     [base, blockages, runNoncePre]
   );
 
-  // Rute Peningkatan: Goal-Directed Dijkstra (f = g + h)
+  // Rute Peningkatan: Dial's Bucket Queue Dijkstra
   const planPost = useMemo(
     () => (base ? solve(base, blockages, 'post') : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -613,7 +613,7 @@ export default function App() {
 
     const D = toNodes.map(to =>
       mode === 'post'
-        ? dijkstraGoalTrace(adjNow, base.g.coords, from, [to], objective)
+        ? dijkstraDialTrace(adjNow, from, [to], objective)
         : dijkstraTrace(adjNow, from, [to], objective)
     );
     const routes = D.map((t, k) => ({
@@ -831,14 +831,14 @@ export default function App() {
             <button
               className={'dj-btn' + (mode === 'pre' ? ' on' : '')}
               onClick={() => handleSelectMode('pre')}
-              title="Baseline: Dijkstra Standar f(v) = g(v)"
+              title="Baseline: Dijkstra MinHeap O((V + E) log V)"
             >
               Baseline
             </button>
             <button
               className={'dj-btn' + (mode === 'post' ? ' on' : '')}
               onClick={() => handleSelectMode('post')}
-              title="Peningkatan: Goal-Directed Dijkstra f(v) = g(v) + h(v)"
+              title="Peningkatan: Dial's Bucket Queue O(E + W)"
             >
               Peningkatan
             </button>
@@ -849,8 +849,8 @@ export default function App() {
             )}
           </div>
           <p className="note" style={{ margin: '0 0 10px', fontSize: 11 }}>
-            {mode === 'pre' && 'Metode: Baseline (Dijkstra Standar — prioritas f(v) = g(v))'}
-            {mode === 'post' && 'Metode: Peningkatan (Goal-Directed Dijkstra — prioritas f(v) = g(v) + h(v))'}
+            {mode === 'pre' && 'Metode: Baseline (Dijkstra MinHeap — 𝒪((V + E) log V))'}
+            {mode === 'post' && "Metode: Peningkatan (Dial's Bucket Queue — 𝒪(E + W))"}
             {mode === 'normal' && 'Pilih Baseline atau Peningkatan untuk menjalankan simulasi Dijkstra.'}
           </p>
           {mode !== 'normal' && viz && (
@@ -866,30 +866,27 @@ export default function App() {
                       <input type="checkbox" checked={on} onChange={() => toggleTarget(i)} />
                       <span className="dj-dot" style={{ background: on ? djColor(targets.indexOf(i)) : '#6b7280' }} />
                       <span className="name">{p.name}</span>
-                      {r && <span className="leg">{r.found ? fmt(objective, r.cost) : 'terputus'}</span>}
+                      {r && <span className="leg">{r.found ? fmt('dist', r.cost) : 'terputus'}</span>}
                     </label>
                   );
                 })}
               </div>
               <p className="note">
-                {viz.orderCoords.length.toLocaleString('id-ID')} simpul dikunjungi untuk {targets.length} tujuan (Dijkstra Pairwise satu per satu).
+                {viz.orderCoords.length.toLocaleString('id-ID')} simpul dikunjungi untuk {targets.length} tujuan.
               </p>
             </div>
           )}
-          <div className="toggle">
-            <button className={objective === 'dist' ? 'on' : ''} onClick={() => setObjective('dist')}>
-              Jarak terpendek
-            </button>
-            <button className={objective === 'time' ? 'on' : ''} onClick={() => setObjective('time')}>
-              Waktu tercepat
-            </button>
-          </div>
         </div>
 
-        <div className="sec">
-          <span className="lbl">{objective === 'dist' ? 'Jarak' : 'Waktu'} rute terbaik</span>
-          <b className="big">{fmt(objective, cost)}</b>
-        </div>
+        {mode !== 'normal' && (
+          <div className="sec">
+            <span className="lbl">Jarak & waktu rute terbaik (21 km/jam)</span>
+            <b className="big">{fmt('dist', cost)}</b>
+            <span className="lbl" style={{ fontSize: 13, color: 'var(--ink)' }}>
+              Estimasi waktu: <b>{fmt('time', cost / ((VEHICLE_SPEED_KMH * 1000) / 3600))}</b>
+            </span>
+          </div>
+        )}
 
         <div className="hazard">
           <div className="hz-head">
@@ -1116,10 +1113,10 @@ export default function App() {
         <div className="side-card">
           <div className="dock-head">
             <b>Perbandingan Kompleksitas (Dijkstra)</b>
-            <span>{objective === 'dist' ? 'Jarak' : 'Waktu'}</span>
+            <span>21 km/jam</span>
           </div>
           <p className="note" style={{ margin: '0 0 8px' }}>
-            Perbandingan Dijkstra standar vs Goal-Directed Dijkstra:
+            Perbandingan antrean MinHeap vs Dial's Bucket Queue:
           </p>
           <div className="dock-row head">
             <span />
@@ -1130,7 +1127,7 @@ export default function App() {
             <span>
               <b>Baseline</b>
               <br />
-              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Dijkstra f(v) = g(v)</small>
+              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Dijkstra MinHeap</small>
             </span>
             <span>{planPre ? num(planPre.result[objective].stats.visited) : 0}</span>
             <span>{planPre ? planPre.result[objective].stats.totalTime.toFixed(2) + ' ms' : '0.00'}</span>
@@ -1139,7 +1136,7 @@ export default function App() {
             <span>
               <b>Peningkatan</b>
               <br />
-              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Goal-Directed f(v) = g(v) + h(v)</small>
+              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Dial's Bucket Queue</small>
             </span>
             <span>{planPost ? num(planPost.result[objective].stats.visited) : 0}</span>
             <span>{planPost ? planPost.result[objective].stats.totalTime.toFixed(2) + ' ms' : '0.00'}</span>
@@ -1147,17 +1144,13 @@ export default function App() {
           {planPre && planPost && (
             <p className="dock-note">
               {(() => {
-                const vPre = planPre.result[objective].stats.visited;
-                const vPost = planPost.result[objective].stats.visited;
                 const tPre = planPre.result[objective].stats.totalTime;
                 const tPost = planPost.result[objective].stats.totalTime;
                 const cPre = planPre.result[objective].cost;
                 const cPost = planPost.result[objective].cost;
                 return (
                   <>
-                    • <b>Simpul Dikunjungi:</b> Berkurang <b>{reduction(vPost, vPre)}</b> ({num(vPre)} → {num(vPost)}) karena pencarian mengerucut menuju target.
-                    <br />
-                    • <b>Waktu Eksekusi:</b> {tPre.toFixed(2)} ms → {tPost.toFixed(2)} ms.
+                    • <b>Waktu Eksekusi:</b> Baseline {tPre.toFixed(2)} ms | Peningkatan {tPost.toFixed(2)} ms.
                     <br />
                     • <b>Optimalitas:</b> {Math.abs(cPre - cPost) < 1e-6 ? 'Jarak rute 100% identik optimal.' : 'Jarak rute optimal terkonfirmasi.'}
                   </>
@@ -1165,24 +1158,39 @@ export default function App() {
               })()}
             </p>
           )}
-          <div className="ex-box" style={{ marginTop: 10 }}>
-            <div className="ex-row">
-              <span><b>Komponen</b></span>
-              <span><b>Baseline → Peningkatan</b></span>
-            </div>
-            <div className="ex-row">
-              <span>Rumus Prioritas</span>
-              <span>f = g(v) → f = g(v) + h(v)</span>
-            </div>
-            <div className="ex-row">
-              <span>Arah Ekspansi</span>
-              <span>Melingkar → Terarah ke target</span>
-            </div>
-            <div className="ex-row">
-              <span>Heuristik h(v)</span>
-              <span>Tidak ada → Jarak lurus Haversine</span>
-            </div>
-          </div>
+          <table className="side-table">
+            <thead>
+              <tr>
+                <th>Komponen</th>
+                <th>Baseline</th>
+                <th>Peningkatan</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Antrean Prioritas</td>
+                <td>MinHeap</td>
+                <td>Dial's Bucket Queue</td>
+              </tr>
+              <tr>
+                <td>Biaya Push</td>
+                <td>𝒪(log V)</td>
+                <td>𝒪(1)</td>
+              </tr>
+              <tr>
+                <td>Kompleksitas</td>
+                <td>𝒪(N·(V+E) log V)</td>
+                <td>𝒪(N·(E + W))</td>
+              </tr>
+            </tbody>
+          </table>
+          <p className="note" style={{ marginTop: 10, lineHeight: 1.55 }}>
+            <b>Cara Kerja Dial's Bucket Queue:</b>
+            <br />
+            Pada Dijkstra MinHeap biasa, setiap simpul baru harus dibandingkan dan ditukar naik-turun di pohon biner (𝒪(log V)) saat masuk ke antrean.
+            Dial's Bucket Queue mengganti pohon tersebut dengan deretan keranjang (<i>bucket</i>) yang diindeks berdasarkan jarak bulat dalam meter.
+            Simpul baru langsung dimasukkan ke <code>buckets[jarak]</code> dalam 1 langkah (𝒪(1)), lalu untuk mengambil simpul terkecil berikutnya, penunjuk <i>cursor</i> cukup bergeser maju ke keranjang terisi terdekat karena jarak pada Dijkstra tidak pernah berkurang.
+          </p>
         </div>
       </aside>
     </div>
