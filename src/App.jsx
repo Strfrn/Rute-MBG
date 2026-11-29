@@ -10,6 +10,7 @@ import { largestComponent, snapPoint } from './algorithms/snap.js';
 import { applyBlockages, makeBlockage } from './algorithms/blockage.js';
 import { dijkstraTrace } from './algorithms/dijkstra.js';
 import { dijkstraDialTrace } from './algorithms/dijkstraDial.js';
+import { runBenchmark, toMarkdownTable, toCsv } from './algorithms/benchmark.js';
 
 const LEG_COLORS = [
   '#2563eb', '#ea580c', '#16a34a', '#7c3aed',
@@ -476,6 +477,173 @@ function FitBounds({ bounds }) {
   return null;
 }
 
+// ─── Benchmark Modal ────────────────────────────────────────────────────────
+function BenchmarkModal({ base, blockages, onClose }) {
+  const [phase, setPhase] = useState('idle');
+  const [progress, setProgress] = useState({ phase: '', done: 0, total: 1 });
+  const [result, setResult] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const RUNS = 20;
+
+  const start = async () => {
+    setPhase('running');
+    setResult(null);
+    setCopied(false);
+    try {
+      const r = await runBenchmark(base, blockages, RUNS, prog => {
+        setProgress({ ...prog });
+      });
+      setResult(r);
+      setPhase('done');
+    } catch (e) {
+      console.error(e);
+      setPhase('idle');
+    }
+  };
+
+  const copyMd = () => {
+    navigator.clipboard.writeText(toMarkdownTable(result)).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
+
+  const downloadCsv = () => {
+    const blob = new Blob([toCsv(result)], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `benchmark-mbg-${RUNS}runs.csv`;
+    a.click();
+  };
+
+  const f = ms => ms.toFixed(3);
+  const pct = (done, total) => Math.round((done / Math.max(total, 1)) * 100);
+  const phaseLabel = {
+    baseline: `Baseline (${RUNS} run)`,
+    peningkatan: `Peningkatan (${RUNS} run)`,
+  };
+
+  return (
+    <div className="bm-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="bm-modal">
+        <div className="bm-head">
+          <b>Benchmark Otomatis</b>
+          <button className="bm-close" onClick={onClose}>✕</button>
+        </div>
+
+        <p className="note" style={{ margin: '0 0 12px' }}>
+          Setiap algoritma dijalankan <b>{RUNS}×</b> berturut-turut.
+          Peta & animasi dinonaktifkan selama pengujian agar hasil murni komputasi.
+        </p>
+
+        {phase === 'idle' && (
+          <button className="bm-run-btn" onClick={start}>
+            Mulai Benchmark ({RUNS}× per algoritma)
+          </button>
+        )}
+
+        {phase === 'running' && (
+          <div className="bm-progress">
+            {progress.phase === 'warmup' ? (
+              <p className="bm-phase-label">Mempersiapkan pengujian...</p>
+            ) : (
+              <>
+                <p className="bm-phase-label">{phaseLabel[progress.phase] ?? '...'}</p>
+                <div className="bm-bar-track">
+                  <div
+                    className="bm-bar-fill"
+                    style={{ width: pct(progress.done, progress.total) + '%' }}
+                  />
+                </div>
+                <p className="bm-phase-label" style={{ textAlign: 'right', marginTop: 4 }}>
+                  {progress.done} / {progress.total}
+                </p>
+              </>
+            )}
+          </div>
+        )}
+
+        {phase === 'done' && result && (() => {
+          const B = result.baseline;
+          const P = result.peningkatan;
+          const reduction = v => ((1 - v) * 100).toFixed(1) + '%';
+          return (
+            <>
+              <div className="bm-speedup">
+                Peningkatan <b>{result.speedup.toFixed(2)}×</b> lebih cepat
+                <span className="bm-speedup-sub">
+                  (rata-rata {f(B.total.mean)} ms → {f(P.total.mean)} ms)
+                </span>
+              </div>
+
+              <div className="bm-table-wrap">
+                <table className="bm-table">
+                  <thead>
+                    <tr>
+                      <th>Metrik</th>
+                      <th>Baseline</th>
+                      <th>Peningkatan</th>
+                      <th>Penurunan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {[
+                      ['Mean', B.total.mean, P.total.mean],
+                      ['Median', B.total.median, P.total.median],
+                      ['Min', B.total.min, P.total.min],
+                      ['Max', B.total.max, P.total.max],
+                      ['Std Dev', B.total.stddev, P.total.stddev],
+                    ].map(([label, bv, pv]) => (
+                      <tr key={label}>
+                        <td>{label}</td>
+                        <td className="bm-num">{f(bv)} ms</td>
+                        <td className="bm-num bm-green">{f(pv)} ms</td>
+                        <td className="bm-num bm-green">
+                          {label !== 'Std Dev' ? reduction(pv / bv) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="bm-sub-head">Log Per-Run (Total ms)</div>
+                <div className="bm-log-wrap">
+                  <table className="bm-table">
+                    <thead>
+                      <tr><th>#</th><th>Baseline</th><th>Peningkatan</th></tr>
+                    </thead>
+                    <tbody>
+                      {B.total.runs.map((bv, i) => (
+                        <tr key={i}>
+                          <td style={{ color: 'var(--mute)' }}>{i + 1}</td>
+                          <td className="bm-num">{f(bv)}</td>
+                          <td className="bm-num bm-green">{f(P.total.runs[i])}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="bm-actions">
+                <button className="bm-act-btn" onClick={copyMd}>
+                  {copied ? 'Tersalin!' : 'Salin Tabel Markdown'}
+                </button>
+                <button className="bm-act-btn" onClick={downloadCsv}>
+                  Unduh CSV
+                </button>
+                <button className="bm-act-btn bm-act-secondary" onClick={start}>
+                  Ulangi
+                </button>
+              </div>
+            </>
+          );
+        })()}
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [roads, setRoads] = useState(null);
   const [data, setData] = useState(null);
@@ -494,6 +662,7 @@ export default function App() {
   const [runNoncePost, setRunNoncePost] = useState(0);
   const [dijkTargets, setDijkTargets] = useState(null); // null = pakai seluruh sekolah pada rute
   const [dijkStep, setDijkStep] = useState(0);
+  const [showBenchmark, setShowBenchmark] = useState(false);
 
   const [scenarioFiles, setScenarioFiles] = useState({ s1: null, s2: null, s3: null });
 
@@ -853,28 +1022,14 @@ export default function App() {
             {mode === 'post' && "Metode: Peningkatan (Dial's Bucket Queue — 𝒪(E + W))"}
             {mode === 'normal' && 'Pilih Baseline atau Peningkatan untuk menjalankan simulasi Dijkstra.'}
           </p>
-          {mode !== 'normal' && viz && (
-            <div className="dj-info">
-              <span className="lbl">Tujuan (boleh lebih dari satu)</span>
-              <div className="dj-targets">
-                {places.slice(1).map((p, k) => {
-                  const i = k + 1;
-                  const on = targets.includes(i);
-                  const r = viz.routes.find(x => x.place === i);
-                  return (
-                    <label key={i} className="dj-target">
-                      <input type="checkbox" checked={on} onChange={() => toggleTarget(i)} />
-                      <span className="dj-dot" style={{ background: on ? djColor(targets.indexOf(i)) : '#6b7280' }} />
-                      <span className="name">{p.name}</span>
-                      {r && <span className="leg">{r.found ? fmt('dist', r.cost) : 'terputus'}</span>}
-                    </label>
-                  );
-                })}
-              </div>
-              <p className="note">
-                {viz.orderCoords.length.toLocaleString('id-ID')} simpul dikunjungi untuk {targets.length} tujuan.
-              </p>
-            </div>
+          {base && (
+            <button
+              className="bm-trigger-btn"
+              onClick={() => setShowBenchmark(true)}
+              title="Jalankan benchmark otomatis 20× per algoritma"
+            >
+              Benchmark Otomatis (20×)
+            </button>
           )}
         </div>
 
@@ -1052,43 +1207,22 @@ export default function App() {
             </Marker>
           ))}
 
-          {mode !== 'normal' && viz && (
+          {mode !== 'normal' && (
             <>
-              <FitBounds bounds={viz.bounds} />
-              <SearchLayer
-                coords={viz.orderCoords}
-                parents={viz.parentCoords}
-                step={dijkStep}
-                color={viz.color || (mode === 'pre' ? '#f97316' : '#06b6d4')}
-              />
-              {dijkStep >= viz.orderCoords.length && (
-                <>
-                  {legParts.map((p, k) => (
-                    <Polyline key={'c' + k} positions={p.points} pathOptions={{ color: '#fff', weight: 9, opacity: 0.9 }} />
-                  ))}
-                  {legParts.map((p, k) => (
-                    <Polyline key={'l' + k} positions={p.points} pathOptions={{ color: p.color, weight: 5 }} />
-                  ))}
-                  <CarMarker
-                    key={replay + '|' + mode + '|' + objective + '|' + (mode === 'post' ? runNoncePost : runNoncePre)}
-                    routes={current?.legs?.map(pts => ({ found: true, latlngs: pts })) || []}
-                  />
-                </>
-              )}
+              {viz && <FitBounds bounds={viz.bounds} />}
+              {legParts.map((p, k) => (
+                <Polyline key={'c' + k} positions={p.points} pathOptions={{ color: '#fff', weight: 9, opacity: 0.9 }} />
+              ))}
+              {legParts.map((p, k) => (
+                <Polyline key={'l' + k} positions={p.points} pathOptions={{ color: p.color, weight: 5 }} />
+              ))}
             </>
           )}
 
           {places.map((p, i) => {
             const pos = route.indexOf(i);
             let icon;
-            if (mode !== 'normal') {
-              icon =
-                i === 0
-                  ? pin('D', 'kitchen', false)
-                  : targets.includes(i)
-                    ? pin(targets.indexOf(i) + 1, 'school', false, djColor(targets.indexOf(i)))
-                    : pin('', 'school', false, '#6b7280');
-            } else if (i === 0) icon = pin('D', 'kitchen', active === 0);
+            if (i === 0) icon = pin('D', 'kitchen', active === 0);
             else if (pos === -1) icon = pin('×', 'school', active === i, '#6b7280');
             else icon = pin(pos, 'school', active === i, legColor(pos - 1, totalLegs));
             return (
@@ -1194,6 +1328,13 @@ export default function App() {
         </div>
       </aside>
     </div>
+    {showBenchmark && base && (
+      <BenchmarkModal
+        base={base}
+        blockages={blockages}
+        onClose={() => setShowBenchmark(false)}
+      />
+    )}
     </>
   );
 }
