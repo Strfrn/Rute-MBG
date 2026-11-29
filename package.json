@@ -1,5 +1,14 @@
 {
   "name": "rute-mbg-simple",
+  "version": "1.0.0",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node server.mjs",
+    "test": "node test.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
 }

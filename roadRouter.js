@@ -262,32 +262,109 @@ export async function computeBlockedRoadGraph(places, blockades) {
   return { matrix, legGeometries };
 }
 
+function findNearestUnblockedEdge(graph, adj, lat, lng) {
+  const { n, count } = graph;
+  let best = null;
+  for (let u = 0; u < count; u++) {
+    const aLat = n[u * 2];
+    const aLng = n[u * 2 + 1];
+    for (const e of adj[u]) {
+      const v = e.to;
+      const bLat = n[v * 2];
+      const bLng = n[v * 2 + 1];
+      const seg = pointSegDistM(lat, lng, aLat, aLng, bLat, bLng);
+      if (!best || seg.dist < best.dist) {
+        best = {
+          u,
+          v,
+          dist: seg.dist,
+          pt: [aLat + seg.t * (bLat - aLat), aLng + seg.t * (bLng - aLng)],
+        };
+      }
+    }
+  }
+  return best;
+}
+
 /** Find a valid road path (respecting active blockades) from any GPS coordinate to a target coordinate. */
 export async function findDetourPath(fromLatLng, toLatLng, blockades = []) {
   if (!fromLatLng || !toLatLng) return null;
   const graph = await loadRoadGraph();
   const adj = buildBlockedAdj(graph, blockades);
-  const sNode = snapNode(graph, fromLatLng[0], fromLatLng[1]);
-  const tNode = snapNode(graph, toLatLng[0], toLatLng[1]);
-  const { dist, prev } = runDijkstra(adj, graph.count, sNode, [tNode]);
-  if (!Number.isFinite(dist[tNode])) return null;
+  const fromProj = findNearestUnblockedEdge(graph, adj, fromLatLng[0], fromLatLng[1]);
+  const toProj = findNearestUnblockedEdge(graph, adj, toLatLng[0], toLatLng[1]);
+  if (!fromProj || !toProj) return null;
 
-  const latlngs = extractPath(graph.n, prev, tNode);
-  let totalDist = dist[tNode];
-  if (latlngs.length) {
-    const startSnap = { lat: latlngs[0][0], lng: latlngs[0][1] };
-    const startGap = haversine({ lat: fromLatLng[0], lng: fromLatLng[1] }, startSnap);
-    if (startGap > 1) {
-      latlngs.unshift([fromLatLng[0], fromLatLng[1]]);
-      totalDist += startGap;
+  const edgeSet = new Set();
+  for (let u = 0; u < graph.count; u++) {
+    for (const e of adj[u]) edgeSet.add(`${u}>${e.to}`);
+  }
+
+  // Same street segment (either direction if two-way): stay directly on that street edge
+  const sameFwd = fromProj.u === toProj.u && fromProj.v === toProj.v;
+  const sameRev = fromProj.u === toProj.v && fromProj.v === toProj.u && edgeSet.has(`${fromProj.v}>${fromProj.u}`);
+  if (sameFwd || sameRev) {
+    const directDist = haversine({ lat: fromProj.pt[0], lng: fromProj.pt[1] }, { lat: toProj.pt[0], lng: toProj.pt[1] });
+    return { latlngs: [fromProj.pt, toProj.pt], distance: directDist };
+  }
+
+  // Multi-source Dijkstra along unblocked directed edges from the car's current street edge
+  const dist = new Float64Array(graph.count);
+  dist.fill(Infinity);
+  const prev = new Int32Array(graph.count);
+  prev.fill(-1);
+  const done = new Uint8Array(graph.count);
+  const heap = new MinHeap();
+
+  const seed = node => {
+    const d = haversine(
+      { lat: fromProj.pt[0], lng: fromProj.pt[1] },
+      { lat: graph.n[node * 2], lng: graph.n[node * 2 + 1] }
+    );
+    if (d < dist[node]) {
+      dist[node] = d;
+      heap.push([d, node]);
     }
-    const endIdx = latlngs.length - 1;
-    const endSnap = { lat: latlngs[endIdx][0], lng: latlngs[endIdx][1] };
-    const endGap = haversine(endSnap, { lat: toLatLng[0], lng: toLatLng[1] });
-    if (endGap > 1) {
-      latlngs.push([toLatLng[0], toLatLng[1]]);
-      totalDist += endGap;
+  };
+  seed(fromProj.v);
+  if (edgeSet.has(`${fromProj.v}>${fromProj.u}`)) seed(fromProj.u);
+
+  const targets = new Set([toProj.u]);
+  if (edgeSet.has(`${toProj.v}>${toProj.u}`)) targets.add(toProj.v);
+
+  let rem = targets.size;
+  while (heap.size && rem > 0) {
+    const [c, u] = heap.pop();
+    if (done[u]) continue;
+    done[u] = 1;
+    if (targets.has(u)) rem--;
+    for (const e of adj[u]) {
+      const nc = c + e.dist;
+      if (nc < dist[e.to]) {
+        dist[e.to] = nc;
+        prev[e.to] = u;
+        heap.push([nc, e.to]);
+      }
     }
   }
-  return { latlngs, distance: totalDist };
+
+  let bestEnd = -1;
+  let bestTotal = Infinity;
+  for (const tNode of targets) {
+    if (!Number.isFinite(dist[tNode])) continue;
+    const tailGap = haversine(
+      { lat: graph.n[tNode * 2], lng: graph.n[tNode * 2 + 1] },
+      { lat: toProj.pt[0], lng: toProj.pt[1] }
+    );
+    if (dist[tNode] + tailGap < bestTotal) {
+      bestTotal = dist[tNode] + tailGap;
+      bestEnd = tNode;
+    }
+  }
+  if (bestEnd === -1) return null;
+
+  const latlngs = extractPath(graph.n, prev, bestEnd);
+  latlngs.unshift(fromProj.pt);
+  latlngs.push(toProj.pt);
+  return { latlngs, distance: bestTotal };
 }

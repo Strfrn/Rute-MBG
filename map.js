@@ -1,5 +1,6 @@
 import { PLACES, haversine } from './data.js';
 import { drawCarSprite } from './canvas.js';
+import { computeBlockedRoadGraph } from './roadRouter.js';
 
 let map = null;
 let mapRenderer = null;
@@ -14,11 +15,31 @@ let currentState = {};
 let markerById = new Map();
 let zoomAnimating = false;
 let roadFetchSeq = 0;
+let pendingOsrmKey = '';
 let handlers = {};
 
 // vibekit: in-memory route caches assume static PLACES coords per session, replace with LRU if arbitrary user coords are added
 const roadCache = new Map();
 const pairRoadCache = new Map();
+let localFallbackGeoms = null;
+let localFallbackN = 0;
+
+async function ensureLocalFallbackGeoms(places) {
+  if (localFallbackGeoms && localFallbackN === places.length) return localFallbackGeoms;
+  const { legGeometries } = await computeBlockedRoadGraph(places, []);
+  localFallbackGeoms = legGeometries;
+  localFallbackN = places.length;
+  return localFallbackGeoms;
+}
+
+function getSearchEdgeLatLngs(u, v, state) {
+  const key = `${u}->${v}`;
+  const blockedMap = state?.blockades?.length ? state?.blockedLegGeometries : null;
+  if (blockedMap?.get(key)?.latlngs?.length >= 2) return blockedMap.get(key).latlngs;
+  if (pairRoadCache.get(key)?.latlngs?.length >= 2) return pairRoadCache.get(key).latlngs;
+  if (localFallbackGeoms?.get(key)?.latlngs?.length >= 2) return localFallbackGeoms.get(key).latlngs;
+  return null;
+}
 
 const CENTER_LAT = PLACES.reduce((s, p) => s + p.lat, 0) / PLACES.length;
 const CENTER_LNG = PLACES.reduce((s, p) => s + p.lng, 0) / PLACES.length;
@@ -200,43 +221,9 @@ function chainEdgesIntoWalks(edgeKeys, maxLegs = 18) {
   return walks;
 }
 
-export async function preloadRoadEdges(places, frames, onProgress, blockedGeoms = null) {
+export async function preloadRoadEdges(places, _frames, _onProgress, blockedGeoms = null) {
   if (blockedGeoms) return;
-  const missing = [];
-  const seen = new Set();
-  for (const f of frames) {
-    for (let k = 0; k < f.path.length - 1; k++) {
-      const edge = `${f.path[k]}->${f.path[k + 1]}`;
-      if (!seen.has(edge) && !pairRoadCache.has(edge)) {
-        seen.add(edge);
-        missing.push(edge);
-      }
-    }
-    for (let k = 0; k < f.bestRoute.length - 1; k++) {
-      const edge = `${f.bestRoute[k]}->${f.bestRoute[k + 1]}`;
-      if (!seen.has(edge) && !pairRoadCache.has(edge)) {
-        seen.add(edge);
-        missing.push(edge);
-      }
-    }
-  }
-  if (!missing.length) return;
-
-  const walks = chainEdgesIntoWalks(missing, 18);
-  let done = 0;
-  for (let i = 0; i < walks.length; i += 2) {
-    const batch = walks.slice(i, i + 2);
-    await Promise.all(
-      batch.map(w =>
-        fetchOsrmWalk(places, w)
-          .catch(() => {})
-          .finally(() => {
-            done++;
-            if (onProgress) onProgress(done, walks.length);
-          })
-      )
-    );
-  }
+  await ensureLocalFallbackGeoms(places).catch(() => {});
 }
 
 function canonicalOrder(a, b) {
@@ -318,7 +305,27 @@ function getSplitSegments(roadData) {
   return segs;
 }
 
-function drawSplitRouteCanvas(roadData, focusLeg) {
+function sliceRemainingBridge(pts, startDistM) {
+  const m = buildPathCumMetrics(pts);
+  if (!m || m.pts.length < 2) return pts || [];
+  const target = Math.min(m.total, Math.max(0, startDistM || 0));
+  if (target <= 0.1) return m.pts;
+  let lo = 0;
+  let hi = m.cum.length - 2;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (m.cum[mid] <= target) lo = mid;
+    else hi = mid - 1;
+  }
+  const segLen = m.cum[lo + 1] - m.cum[lo];
+  const frac = segLen > 0 ? (target - m.cum[lo]) / segLen : 0;
+  const a = m.pts[lo];
+  const b = m.pts[lo + 1];
+  const startPt = [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
+  return [startPt, ...m.pts.slice(lo + 1)];
+}
+
+function drawSplitRouteCanvas(roadData, focusLeg, state = currentState) {
   const routeCanvas = document.getElementById('mapRouteCanvas');
   if (!routeCanvas) return;
   const ctx = routeCanvas.getContext('2d');
@@ -336,80 +343,124 @@ function drawSplitRouteCanvas(roadData, focusLeg) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  if (!map || zoomAnimating || !roadData?.legs?.length) return;
+  const bridgePts = state?.carBridge?.latlngs?.length >= 2 ? sliceRemainingBridge(state.carBridge.latlngs, state.carBridgeDist) : null;
+  if (!map || zoomAnimating || (!roadData?.legs?.length && !bridgePts)) return;
 
-  const totalLegs = roadData.legs.length;
-  const hasFocus = focusLeg >= 0 && focusLeg < totalLegs;
-  const segs = getSplitSegments(roadData);
+  if (roadData?.legs?.length) {
+    const totalLegs = roadData.legs.length;
+    const isSearching = Boolean(state?.searching);
+    const hasFocus = !isSearching && focusLeg >= 0 && focusLeg < totalLegs;
+    const segs = getSplitSegments(roadData);
 
-  // Project vertices once per redraw
-  const projSegs = segs.map(seg => {
-    const pa = map.latLngToContainerPoint(seg.a);
-    const pb = map.latLngToContainerPoint(seg.b);
-    const ca = map.latLngToContainerPoint(seg.canonA);
-    const cb = map.latLngToContainerPoint(seg.canonB);
-    const dx = cb.x - ca.x;
-    const dy = cb.y - ca.y;
-    const len = Math.hypot(dx, dy) || 1;
-    return {
-      ...seg,
-      ax: pa.x,
-      ay: pa.y,
-      bx: pb.x,
-      by: pb.y,
-      nx: -dy / len,
-      ny: dx / len,
-    };
-  });
+    // Project vertices once per redraw
+    const projSegs = segs.map(seg => {
+      const pa = map.latLngToContainerPoint(seg.a);
+      const pb = map.latLngToContainerPoint(seg.b);
+      const ca = map.latLngToContainerPoint(seg.canonA);
+      const cb = map.latLngToContainerPoint(seg.canonB);
+      const dx = cb.x - ca.x;
+      const dy = cb.y - ca.y;
+      const len = Math.hypot(dx, dy) || 1;
+      return {
+        ...seg,
+        ax: pa.x,
+        ay: pa.y,
+        bx: pb.x,
+        by: pb.y,
+        nx: -dy / len,
+        ny: dx / len,
+      };
+    });
 
-  // Pass 1: dark outer casing (drawn once per segment so overlapping lanes share clean outer border)
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const s of projSegs) {
-    const focused = !hasFocus || s.k === focusLeg;
-    if (hasFocus && !focused && s.owners.includes(focusLeg)) continue;
-    ctx.save();
-    ctx.globalAlpha = focused ? 0.94 : 0.2;
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = s.owners.length > 1 ? 10 : hasFocus && focused ? 10.5 : 8.5;
-    ctx.beginPath();
-    ctx.moveTo(s.ax, s.ay);
-    ctx.lineTo(s.bx, s.by);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Pass 2: colored lane strokes (dimmed legs first, focused leg last on top)
-  const passes = hasFocus ? [false, true] : [true];
-  for (const drawFocusedPass of passes) {
-    for (const s of projSegs) {
-      const isFocused = !hasFocus || s.k === focusLeg;
-      if (hasFocus && isFocused !== drawFocusedPass) continue;
-
-      const isReturn = s.k === totalLegs - 1;
-      const count = s.owners.length;
-      const laneIdx = s.owners.indexOf(s.k);
-      let offsetPx = 0;
-      let strokeW = hasFocus && isFocused ? 6 : 5;
-
-      if (count >= 2) {
-        const totalBand = hasFocus && isFocused ? 7.2 : 6.4;
-        strokeW = Math.max(2, totalBand / count);
-        offsetPx = (laneIdx - (count - 1) / 2) * strokeW;
+    if (isSearching) {
+      // Mask colorful solution legs during active DFS playback so search trail stands out
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.globalAlpha = 0.28;
+      ctx.strokeStyle = '#6b7280';
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([6, 5]);
+      for (const s of projSegs) {
+        ctx.beginPath();
+        ctx.moveTo(s.ax, s.ay);
+        ctx.lineTo(s.bx, s.by);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      // Pass 1: dark outer casing (drawn once per segment so overlapping lanes share clean outer border)
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const s of projSegs) {
+        const focused = !hasFocus || s.k === focusLeg;
+        if (hasFocus && !focused && s.owners.includes(focusLeg)) continue;
+        ctx.save();
+        ctx.globalAlpha = focused ? 0.94 : 0.2;
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = s.owners.length > 1 ? 10 : hasFocus && focused ? 10.5 : 8.5;
+        ctx.beginPath();
+        ctx.moveTo(s.ax, s.ay);
+        ctx.lineTo(s.bx, s.by);
+        ctx.stroke();
+        ctx.restore();
       }
 
-      ctx.save();
-      ctx.globalAlpha = isFocused ? 1 : 0.22;
-      ctx.strokeStyle = legColor(s.k, totalLegs);
-      ctx.lineWidth = strokeW;
-      // Keep overlapping shared halves solid so both colors read cleanly 50/50
-      if (isReturn && count === 1) ctx.setLineDash([10, 6]);
-      ctx.beginPath();
-      ctx.moveTo(s.ax + s.nx * offsetPx, s.ay + s.ny * offsetPx);
-      ctx.lineTo(s.bx + s.nx * offsetPx, s.by + s.ny * offsetPx);
-      ctx.stroke();
-      ctx.restore();
+      // Pass 2: colored lane strokes (dimmed legs first, focused leg last on top)
+      const passes = hasFocus ? [false, true] : [true];
+      for (const drawFocusedPass of passes) {
+        for (const s of projSegs) {
+          const isFocused = !hasFocus || s.k === focusLeg;
+          if (hasFocus && isFocused !== drawFocusedPass) continue;
+
+          const isReturn = s.k === totalLegs - 1;
+          const count = s.owners.length;
+          const laneIdx = s.owners.indexOf(s.k);
+          let offsetPx = 0;
+          let strokeW = hasFocus && isFocused ? 6 : 5;
+
+          if (count >= 2) {
+            const totalBand = hasFocus && isFocused ? 7.2 : 6.4;
+            strokeW = Math.max(2, totalBand / count);
+            offsetPx = (laneIdx - (count - 1) / 2) * strokeW;
+          }
+
+          ctx.save();
+          ctx.globalAlpha = isFocused ? 1 : 0.22;
+          ctx.strokeStyle = legColor(s.k, totalLegs);
+          ctx.lineWidth = strokeW;
+          // Keep overlapping shared halves solid so both colors read cleanly 50/50
+          if (isReturn && count === 1) ctx.setLineDash([10, 6]);
+          ctx.beginPath();
+          ctx.moveTo(s.ax + s.nx * offsetPx, s.ay + s.ny * offsetPx);
+          ctx.lineTo(s.bx + s.nx * offsetPx, s.by + s.ny * offsetPx);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
     }
+  }
+
+  // Active vehicle detour connector bridge from current spot onto recomputed route
+  if (bridgePts && bridgePts.length >= 2) {
+    const pxPts = bridgePts.map(pt => map.latLngToContainerPoint(pt));
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(pxPts[0].x, pxPts[0].y);
+    for (let i = 1; i < pxPts.length; i++) ctx.lineTo(pxPts[i].x, pxPts[i].y);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(pxPts[0].x, pxPts[0].y);
+    for (let i = 1; i < pxPts.length; i++) ctx.lineTo(pxPts[i].x, pxPts[i].y);
+    ctx.stroke();
+    ctx.restore();
   }
 }
 
@@ -434,11 +485,36 @@ function boxesOverlap(a, b, pad = 4) {
   );
 }
 
+function drawSearchPathOnOverlay(ctx, path, state, color, width, alpha, dash = []) {
+  if (!path || path.length < 2) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.setLineDash(dash);
+  ctx.beginPath();
+  for (let k = 0; k < path.length - 1; k++) {
+    const pts = getSearchEdgeLatLngs(path[k], path[k + 1], state);
+    if (!pts || pts.length < 2) continue;
+    const p0 = map.latLngToContainerPoint(pts[0]);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 1; i < pts.length; i++) {
+      const pi = map.latLngToContainerPoint(pts[i]);
+      ctx.lineTo(pi.x, pi.y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawOverlay() {
   const bestRoute = currentState.bestRoute || [];
-  const focusLeg = Number.isInteger(currentState.focusLeg) ? currentState.focusLeg : -1;
+  const isSearching = Boolean(currentState.searching);
+  const focusLeg = !isSearching && Number.isInteger(currentState.focusLeg) ? currentState.focusLeg : -1;
   const roadData = bestRoute.length >= 2 ? getActiveRoadData(bestRoute, currentState) : null;
-  drawSplitRouteCanvas(roadData, focusLeg);
+  drawSplitRouteCanvas(roadData, focusLeg, currentState);
 
   const overlay = document.getElementById('mapOverlayCanvas');
   if (!overlay) return;
@@ -460,10 +536,21 @@ function drawOverlay() {
   if (!map || zoomAnimating || !currentPlaces.length) return;
 
   const activePath = currentState.activePath || [];
+  const trailPaths = currentState.trailPaths || [];
   const activeHead = activePath.length ? activePath[activePath.length - 1] : -1;
-  const hasFocus = focusLeg >= 0 && bestRoute.length >= 2 && focusLeg < bestRoute.length - 1;
+  const hasFocus = !isSearching && focusLeg >= 0 && bestRoute.length >= 2 && focusLeg < bestRoute.length - 1;
   const focusA = hasFocus ? bestRoute[focusLeg] : -1;
   const focusB = hasFocus ? bestRoute[focusLeg + 1] : -1;
+
+  // Fading DFS search ghost trails + active branch drawn on TOP (#mapOverlayCanvas z-index: 410)
+  const trailAlphas = [0.18, 0.32, 0.48];
+  for (let tIdx = 0; tIdx < trailPaths.length; tIdx++) {
+    drawSearchPathOnOverlay(ctx, trailPaths[tIdx], currentState, '#60a5fa', 3.5, trailAlphas[Math.min(tIdx, trailAlphas.length - 1)]);
+  }
+  if (activePath.length >= 2) {
+    drawSearchPathOnOverlay(ctx, activePath, currentState, '#111827', 7, 0.92);
+    drawSearchPathOnOverlay(ctx, activePath, currentState, '#2563eb', 4, 1);
+  }
 
   const placed = [];
   const screenPts = currentPlaces.map(p => {
@@ -479,14 +566,19 @@ function drawOverlay() {
   if (activeHead >= 0 && screenPts[activeHead]) {
     const hp = screenPts[activeHead];
     ctx.beginPath();
-    ctx.arc(hp.x, hp.y, hp.r + 5, 0, Math.PI * 2);
+    ctx.arc(hp.x, hp.y, hp.r + 6, 0, Math.PI * 2);
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(hp.x, hp.y, hp.r + 6, 0, Math.PI * 2);
     ctx.strokeStyle = '#2563eb';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.stroke();
   }
 
-  // Leg distance badges positioned on street curve midpoints
-  if (bestRoute.length >= 2 && roadData?.legs?.length) {
+  // Leg distance badges positioned on street curve midpoints (shown once final route resolves)
+  if (!isSearching && bestRoute.length >= 2 && roadData?.legs?.length) {
     const totalLegs = bestRoute.length - 1;
     ctx.font = '600 10px Outfit, system-ui, monospace';
     ctx.textAlign = 'center';
@@ -648,15 +740,14 @@ export function samplePolylineAtMeters(ptsOrMetrics, distMeters) {
   };
 }
 
-export function projectLatLngOntoRoad(roadData, latlng) {
+export function projectLatLngOntoRoad(roadData, latlng, hintProgress = -1) {
   const metrics = getRouteRoadMetrics(roadData);
   if (!metrics || !latlng) return null;
   const { pts, cum, total } = metrics;
   const ky = 110540;
   const kx = Math.cos((latlng[0] * Math.PI) / 180) * 111320;
   let bestDistM = Infinity;
-  let bestCumDist = 0;
-  let bestLatLng = pts[0];
+  const candidates = [];
 
   for (let i = 0; i < pts.length - 1; i++) {
     const a = pts[i];
@@ -669,16 +760,28 @@ export function projectLatLngOntoRoad(roadData, latlng) {
     let t = len2 ? -(ax * dx + ay * dy) / len2 : 0;
     t = Math.max(0, Math.min(1, t));
     const dM = Math.hypot(ax + t * dx, ay + t * dy);
-    if (dM < bestDistM) {
-      bestDistM = dM;
-      bestCumDist = cum[i] + t * (cum[i + 1] - cum[i]);
-      bestLatLng = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    const cumDist = cum[i] + t * (cum[i + 1] - cum[i]);
+    const pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    if (dM < bestDistM) bestDistM = dM;
+    candidates.push({ dM, cumDist, pt });
+  }
+
+  let picked = candidates[0] || { dM: 0, cumDist: 0, pt: pts[0] };
+  const useHint = Number.isFinite(hintProgress) && hintProgress >= 0 && hintProgress <= 1 && total > 0;
+  let bestScore = Infinity;
+  for (const c of candidates) {
+    if (c.dM > bestDistM + 12) continue;
+    const progGap = useHint ? Math.abs(c.cumDist / total - hintProgress) : 0;
+    const score = useHint ? progGap * 1000 + c.dM * 0.25 : c.dM;
+    if (score < bestScore) {
+      bestScore = score;
+      picked = c;
     }
   }
   return {
-    distMeters: bestCumDist,
-    snapDistM: bestDistM,
-    closestLatLng: bestLatLng,
+    distMeters: picked.cumDist,
+    snapDistM: picked.dM,
+    closestLatLng: picked.pt,
     totalMeters: total,
   };
 }
@@ -754,37 +857,8 @@ function bindHitPolylines(places, bestRoute, roadData) {
   }
 }
 
-function drawActiveRoadPath(activePath, state) {
-  activeLayer.clearLayers();
-  if (!activePath || activePath.length < 2) return;
-  const blockedMap = state?.blockades?.length ? state?.blockedLegGeometries : null;
-
-  for (let k = 0; k < activePath.length - 1; k++) {
-    const key = `${activePath[k]}->${activePath[k + 1]}`;
-    const leg = blockedMap ? blockedMap.get(key) : pairRoadCache.get(key);
-    if (!leg?.latlngs || leg.latlngs.length < 2) continue;
-    activeLayer.addLayer(
-      L.polyline(leg.latlngs, {
-        renderer: mapRenderer,
-        color: '#0f172a',
-        weight: 6.5,
-        opacity: 0.75,
-        lineJoin: 'round',
-        interactive: false,
-      })
-    );
-    activeLayer.addLayer(
-      L.polyline(leg.latlngs, {
-        renderer: mapRenderer,
-        color: '#2563eb',
-        weight: 3.5,
-        opacity: 0.95,
-        dashArray: '8, 5',
-        lineJoin: 'round',
-        interactive: false,
-      })
-    );
-  }
+function drawActiveRoadPath(_activePath, _state) {
+  if (activeLayer) activeLayer.clearLayers();
 }
 
 function syncBlockadeMarkers(blockades) {
@@ -1007,12 +1081,14 @@ export function renderMap(places, matrix, state = {}) {
     return;
   }
 
-  const placesKey = `${places.map(p => p.id).join(',')}|${bestRoute.join(',')}|f:${focusLeg}`;
+  const isSearching = Boolean(state.searching);
+  const shownBest = isSearching ? [] : bestRoute;
+  const placesKey = `${places.map(p => p.id).join(',')}|${shownBest.join(',')}|f:${focusLeg}`;
   const geoKey = places.map(p => p.id).join(',');
   const geoChanged = geoKey !== lastPlacesKey;
 
   if (geoChanged || markerLayer.getLayers().length === 0 || placesKey !== markerLayer._lastKey) {
-    syncMarkers(places, bestRoute, focusLeg);
+    syncMarkers(places, shownBest, focusLeg);
     markerLayer._lastKey = placesKey;
   }
 
@@ -1021,7 +1097,8 @@ export function renderMap(places, matrix, state = {}) {
   const routeKey = bestRoute.length >= 2 ? bestRoute.join(',') : '';
   const roadData = routeKey ? getActiveRoadData(bestRoute, state) : null;
 
-  if (roadData) {
+  if (roadData && !isSearching) {
+    pendingOsrmKey = '';
     bindHitPolylines(places, bestRoute, roadData);
     const roadKm = (roadData.totalDist / 1000).toFixed(2);
     updateBadge(modeLabel ? `${modeLabel} | Jalan: ${roadKm} km` : `Jalan: ${roadKm} km`);
@@ -1039,13 +1116,35 @@ export function renderMap(places, matrix, state = {}) {
     drawOverlay();
   }
 
-  if (routeKey && !roadData && !activePath.length && !blockades.length) {
+  if (!isSearching && routeKey && !roadData && !activePath.length && !blockades.length) {
+    // Never restart or cancel an in-flight OSRM fetch during 60fps vehicle redraws for the same route
+    if (pendingOsrmKey === routeKey) {
+      updateBadge(modeLabel ? `${modeLabel} | Memuat jalur jalan...` : 'Memuat jalur jalan...');
+      return;
+    }
+    pendingOsrmKey = routeKey;
     const seq = ++roadFetchSeq;
     const baseBadge = modeLabel;
     updateBadge(baseBadge ? `${baseBadge} | Memuat jalur jalan...` : 'Memuat jalur jalan...');
     fetchRoadRoute(places, bestRoute)
+      .catch(async () => {
+        // Automatic offline/rate-limit fallback to local street graph so route lines always remain visible
+        const { legGeometries } = await computeBlockedRoadGraph(places, []);
+        const legs = [];
+        let totalDist = 0;
+        for (let k = 0; k < bestRoute.length - 1; k++) {
+          const leg = legGeometries.get(`${bestRoute[k]}->${bestRoute[k + 1]}`);
+          if (!leg) throw new Error('Missing fallback road leg');
+          legs.push(leg);
+          totalDist += leg.distance;
+        }
+        const fallback = { totalDist, legs };
+        roadCache.set(routeKey, fallback);
+        return fallback;
+      })
       .then(fetched => {
         if (seq !== roadFetchSeq) return;
+        pendingOsrmKey = '';
         if ((currentState.bestRoute || []).join(',') !== routeKey || currentState.blockades?.length) return;
         bindHitPolylines(currentPlaces, currentState.bestRoute, fetched);
         const roadKm = (fetched.totalDist / 1000).toFixed(2);
@@ -1055,10 +1154,13 @@ export function renderMap(places, matrix, state = {}) {
       })
       .catch(() => {
         if (seq !== roadFetchSeq) return;
+        pendingOsrmKey = '';
         routeLayer.clearLayers();
         drawOverlay();
         updateBadge(baseBadge ? `${baseBadge} | Jalur jalan gagal dimuat` : 'Jalur jalan gagal dimuat');
       });
+  } else {
+    pendingOsrmKey = '';
   }
 }
 

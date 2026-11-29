@@ -62,7 +62,7 @@ export function drawGraph(canvas, points, matrix, state = {}) {
 
   if (!points.length) return;
 
-  const { activePath = [], bestRoute = [], modeLabel = '', focusLeg = -1, carProgress = -1 } = state;
+  const { activePath = [], trailPaths = [], searching = false, bestRoute = [], modeLabel = '', focusLeg = -1, carProgress = -1 } = state;
 
   // Background complete graph edges + blocked (Infinity) edges
   for (let i = 0; i < points.length; i++) {
@@ -106,65 +106,106 @@ export function drawGraph(canvas, points, matrix, state = {}) {
 
   if (bestRoute.length >= 2) {
     const totalLegs = bestRoute.length - 1;
-    const drawOrder = [];
-    for (let k = 0; k < totalLegs; k++) {
-      if (k !== focusLeg) drawOrder.push(k);
-    }
-    if (hasFocus) drawOrder.push(focusLeg);
-
-    for (const k of drawOrder) {
-      const a = points[bestRoute[k]];
-      const b = points[bestRoute[k + 1]];
-      if (!a || !b) continue;
-      const focused = !hasFocus || k === focusLeg;
-      const color = legColor(k, totalLegs);
-
+    if (searching) {
+      // Mask full destination colors during DFS search so active search remains focal
       ctx.save();
-      ctx.globalAlpha = focused ? 1 : 0.2;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = hasFocus && k === focusLeg ? 5 : 3;
-      if (k === totalLegs - 1) ctx.setLineDash([8, 5]);
+      ctx.strokeStyle = 'rgba(107, 114, 128, 0.28)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([5, 5]);
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
+      for (let k = 0; k < totalLegs; k++) {
+        const a = points[bestRoute[k]];
+        const b = points[bestRoute[k + 1]];
+        if (!a || !b) continue;
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
       ctx.stroke();
       ctx.restore();
-    }
+    } else {
+      const drawOrder = [];
+      for (let k = 0; k < totalLegs; k++) {
+        if (k !== focusLeg) drawOrder.push(k);
+      }
+      if (hasFocus) drawOrder.push(focusLeg);
 
-    ctx.font = '600 11px Outfit, system-ui, monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (let k = 0; k < totalLegs; k++) {
-      if (hasFocus && k !== focusLeg) continue;
-      const a = points[bestRoute[k]];
-      const b = points[bestRoute[k + 1]];
-      const mx = (a.x + b.x) / 2;
-      const my = (a.y + b.y) / 2;
-      const dist = matrix[bestRoute[k]][bestRoute[k + 1]];
-      const label = dist >= 1000 ? `${(dist / 1000).toFixed(2)}km` : `${Math.round(dist)}m`;
-      const tw = ctx.measureText(label).width + 10;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(mx - tw / 2, my - 10, tw, 20);
-      ctx.strokeStyle = legColor(k, totalLegs);
-      ctx.lineWidth = 2;
-      ctx.strokeRect(mx - tw / 2, my - 10, tw, 20);
-      ctx.fillStyle = '#111827';
-      ctx.fillText(label, mx, my);
+      for (const k of drawOrder) {
+        const a = points[bestRoute[k]];
+        const b = points[bestRoute[k + 1]];
+        if (!a || !b) continue;
+        const focused = !hasFocus || k === focusLeg;
+        const color = legColor(k, totalLegs);
+
+        ctx.save();
+        ctx.globalAlpha = focused ? 1 : 0.2;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = hasFocus && k === focusLeg ? 5 : 3;
+        if (k === totalLegs - 1) ctx.setLineDash([8, 5]);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.font = '600 11px Outfit, system-ui, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (let k = 0; k < totalLegs; k++) {
+        if (hasFocus && k !== focusLeg) continue;
+        const a = points[bestRoute[k]];
+        const b = points[bestRoute[k + 1]];
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        const dist = matrix[bestRoute[k]][bestRoute[k + 1]];
+        const label = dist >= 1000 ? `${(dist / 1000).toFixed(2)}km` : `${Math.round(dist)}m`;
+        const tw = ctx.measureText(label).width + 10;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(mx - tw / 2, my - 10, tw, 20);
+        ctx.strokeStyle = legColor(k, totalLegs);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(mx - tw / 2, my - 10, tw, 20);
+        ctx.fillStyle = '#111827';
+        ctx.fillText(label, mx, my);
+      }
     }
   }
 
-  // Active DFS branch being explored
-  if (activePath.length >= 2) {
-    ctx.strokeStyle = '#2563eb';
+  // Fading ghost trails of recent DFS branches
+  const trailAlphas = [0.16, 0.28, 0.44];
+  for (let tIdx = 0; tIdx < trailPaths.length; tIdx++) {
+    const tp = trailPaths[tIdx];
+    if (!tp || tp.length < 2) continue;
+    ctx.save();
+    ctx.globalAlpha = trailAlphas[Math.min(tIdx, trailAlphas.length - 1)];
+    ctx.strokeStyle = '#60a5fa';
     ctx.lineWidth = 2.5;
-    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(points[tp[0]].x, points[tp[0]].y);
+    for (let k = 1; k < tp.length; k++) ctx.lineTo(points[tp[k]].x, points[tp[k]].y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Active DFS branch on top with crisp casing
+  if (activePath.length >= 2) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 5.5;
     ctx.beginPath();
     ctx.moveTo(points[activePath[0]].x, points[activePath[0]].y);
-    for (let k = 1; k < activePath.length; k++) {
-      ctx.lineTo(points[activePath[k]].x, points[activePath[k]].y);
-    }
+    for (let k = 1; k < activePath.length; k++) ctx.lineTo(points[activePath[k]].x, points[activePath[k]].y);
     ctx.stroke();
-    ctx.setLineDash([]);
+
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(points[activePath[0]].x, points[activePath[0]].y);
+    for (let k = 1; k < activePath.length; k++) ctx.lineTo(points[activePath[k]].x, points[activePath[k]].y);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // Nodes (0 = SPPG depot square, 1..N-1 = school circles)

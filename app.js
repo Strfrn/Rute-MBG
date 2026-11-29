@@ -56,7 +56,10 @@ let carLatLng = null;
 let carBridge = null;
 let carBridgeDist = 0;
 let carBridgeMergeDist = 0;
+let carBridgeStartProgress = -1;
 let pendingCarPreserve = null;
+let pendingCarAutoStart = false;
+let carWasRunningBeforeBarrier = false;
 let lastBase = null;
 let lastPruned = null;
 let lastShown = null;
@@ -108,6 +111,8 @@ function setCarButtonState(running, finished = false) {
 
 function stopCarAnimation(resetProgress = true) {
   pendingCarPreserve = null;
+  pendingCarAutoStart = false;
+  carWasRunningBeforeBarrier = false;
   if (carAnimHandle !== null) {
     cancelAnimationFrame(carAnimHandle);
     carAnimHandle = null;
@@ -119,6 +124,7 @@ function stopCarAnimation(resetProgress = true) {
     carBridge = null;
     carBridgeDist = 0;
     carBridgeMergeDist = 0;
+    carBridgeStartProgress = -1;
   }
   setCarButtonState(false, false);
 }
@@ -237,12 +243,16 @@ function startCarAnimation(forceRestart = false) {
       if (bSample && carBridgeDist < bSample.total - 0.1) {
         carLatLng = bSample.latlng;
         if (totalM > 0 && Number.isFinite(carBridgeMergeDist)) {
-          carProgress = Math.min(1, Math.max(0, carBridgeMergeDist / totalM));
+          const endP = carBridgeMergeDist / totalM;
+          const startP = Number.isFinite(carBridgeStartProgress) && carBridgeStartProgress >= 0 ? carBridgeStartProgress : endP;
+          const tBridge = bSample.total > 0 ? Math.min(1, Math.max(0, carBridgeDist / bSample.total)) : 1;
+          carProgress = Math.min(1, Math.max(0, startP + (endP - startP) * tBridge));
         }
       } else {
         const overflow = bSample ? Math.max(0, carBridgeDist - bSample.total) : 0;
         carBridge = null;
         carBridgeDist = 0;
+        carBridgeStartProgress = -1;
         carDistMeters = Math.min(totalM, carBridgeMergeDist + overflow);
         carProgress = totalM > 0 ? carDistMeters / totalM : 1;
         carLatLng = curMetrics
@@ -272,11 +282,14 @@ function startCarAnimation(forceRestart = false) {
 }
 
 async function reanchorCarOnSpot(scenario, bestRoute, preserveInfo) {
+  const myBlockadeSeq = blockadeSeq;
+  const mySolveSeq = solveSeq;
   const savedLatLng = preserveInfo?.savedLatLng || null;
   const savedProgress = Number.isFinite(preserveInfo?.savedProgress) ? preserveInfo.savedProgress : -1;
   if (!bestRoute || bestRoute.length < 2) {
     carLatLng = savedLatLng;
     carBridge = null;
+    carWasRunningBeforeBarrier = false;
     setCarButtonState(false, false);
     return;
   }
@@ -290,10 +303,16 @@ async function reanchorCarOnSpot(scenario, bestRoute, preserveInfo) {
       carProgress = savedProgress;
       carDistMeters = totalM * savedProgress;
     }
-    pendingCarPreserve = preserveInfo;
-    renderActiveView(scenario, lastViewState);
-    if (preserveInfo.resumeCar && activeTab === 'graf') {
-      startCarAnimation(false);
+    if (activeTab === 'graf') {
+      pendingCarPreserve = null;
+      carWasRunningBeforeBarrier = false;
+      renderActiveView(scenario, lastViewState);
+      if (preserveInfo.resumeCar) startCarAnimation(false);
+      else setCarButtonState(false, false);
+    } else {
+      pendingCarPreserve = preserveInfo;
+      setCarButtonState(false, false);
+      renderActiveView(scenario, lastViewState);
     }
     return;
   }
@@ -302,25 +321,29 @@ async function reanchorCarOnSpot(scenario, bestRoute, preserveInfo) {
   const metrics = getRouteRoadMetrics(roadData);
   const totalM = metrics?.total || 0;
   if (savedLatLng && metrics) {
-    const proj = projectLatLngOntoRoad(roadData, savedLatLng);
+    const proj = projectLatLngOntoRoad(roadData, savedLatLng, savedProgress);
     if (proj && proj.snapDistM <= 5) {
       carBridge = null;
       carBridgeDist = 0;
       carBridgeMergeDist = 0;
+      carBridgeStartProgress = -1;
       carDistMeters = proj.distMeters;
       carLatLng = proj.closestLatLng;
       carProgress = totalM > 0 ? proj.distMeters / totalM : 0;
     } else if (proj) {
       const detour = await findDetourPath(savedLatLng, proj.closestLatLng, blockades);
+      if (myBlockadeSeq !== blockadeSeq || mySolveSeq !== solveSeq) return;
       if (detour && detour.latlngs?.length >= 2 && detour.distance > 1) {
         carBridge = detour;
         carBridgeDist = 0;
         carBridgeMergeDist = proj.distMeters;
-        carLatLng = savedLatLng;
+        carBridgeStartProgress = savedProgress >= 0 ? savedProgress : totalM > 0 ? proj.distMeters / totalM : 0;
+        carLatLng = detour.latlngs[0];
         carDistMeters = proj.distMeters;
-        carProgress = totalM > 0 ? proj.distMeters / totalM : 0;
+        carProgress = carBridgeStartProgress;
       } else {
         carBridge = null;
+        carBridgeStartProgress = -1;
         carDistMeters = proj.distMeters;
         carLatLng = proj.closestLatLng;
         carProgress = totalM > 0 ? proj.distMeters / totalM : 0;
@@ -328,11 +351,14 @@ async function reanchorCarOnSpot(scenario, bestRoute, preserveInfo) {
     }
   } else if (savedProgress >= 0 && totalM > 0) {
     carBridge = null;
+    carBridgeStartProgress = -1;
     carProgress = Math.min(1, Math.max(0, savedProgress));
     carDistMeters = carProgress * totalM;
     carLatLng = samplePolylineAtMeters(metrics, carDistMeters)?.latlng || savedLatLng;
   }
 
+  if (myBlockadeSeq !== blockadeSeq || mySolveSeq !== solveSeq) return;
+  carWasRunningBeforeBarrier = false;
   renderActiveView(scenario, lastViewState);
   if (preserveInfo.resumeCar) {
     startCarAnimation(false);
@@ -485,7 +511,9 @@ function removeBlockadeById(id) {
 
 async function recomputeAfterBlockadeChange() {
   focusLeg = -1;
-  const resumeCar = carAnimHandle !== null;
+  const resumeCar =
+    carAnimHandle !== null || carWasRunningBeforeBarrier || Boolean(pendingCarPreserve?.resumeCar);
+  carWasRunningBeforeBarrier = resumeCar;
   const savedLatLng = getCurrentCarLatLng();
   const savedProgress = carProgress;
   const preserveCar = Boolean(savedLatLng) || (savedProgress >= 0 && savedProgress <= 1);
@@ -518,10 +546,15 @@ setMapHandlers({
     }
   },
   onRoadReady: () => {
-    if (pendingCarPreserve && activeTab === 'peta' && animHandle === null && lastShown?.bestRoute?.length >= 2) {
-      const p = pendingCarPreserve;
-      pendingCarPreserve = null;
-      reanchorCarOnSpot(getScenario(), lastShown.bestRoute, p);
+    if (activeTab === 'peta' && animHandle === null && lastShown?.bestRoute?.length >= 2) {
+      if (pendingCarPreserve) {
+        const p = pendingCarPreserve;
+        pendingCarPreserve = null;
+        reanchorCarOnSpot(getScenario(), lastShown.bestRoute, p);
+      } else if (pendingCarAutoStart) {
+        pendingCarAutoStart = false;
+        startCarAnimation(false);
+      }
     }
   },
 });
@@ -542,6 +575,9 @@ if (btnBlockadeMode) {
 async function stepFocus(delta) {
   if (!lastShown || !lastShown.bestRoute || lastShown.bestRoute.length < 2) {
     await runSolver(lastWhich);
+  }
+  if (animHandle !== null) {
+    finishPendingSearchDisplay(getScenario());
   }
   const route = lastShown?.bestRoute || [];
   if (route.length < 2) return;
@@ -571,12 +607,21 @@ if (btnStepAll) btnStepAll.addEventListener('click', () => stepFocus(0));
 
 if (btnCarPlay) {
   btnCarPlay.addEventListener('click', async () => {
-    if (carAnimHandle !== null) {
+    if (carAnimHandle !== null || pendingCarAutoStart) {
       stopCarAnimation(false);
       return;
     }
     if (!lastShown || !lastShown.bestRoute || lastShown.bestRoute.length < 2) {
       await runSolver(lastWhich, { autoStartCar: true });
+      return;
+    }
+    if (animHandle !== null) {
+      finishPendingSearchDisplay(getScenario());
+    }
+    if (activeTab === 'peta' && !getActiveRoadData(lastShown.bestRoute, viewStateWithExtras())) {
+      pendingCarAutoStart = true;
+      setCarButtonState(false, false);
+      renderActiveView(getScenario(), lastViewState);
       return;
     }
     startCarAnimation(false);
@@ -695,6 +740,13 @@ function switchTab(tab) {
 
   const scenario = getScenario();
   if (toMap) {
+    const route = lastShown?.bestRoute || [];
+    if (carAnimHandle !== null && route.length >= 2 && !getActiveRoadData(route, viewStateWithExtras())) {
+      cancelAnimationFrame(carAnimHandle);
+      carAnimHandle = null;
+      pendingCarAutoStart = true;
+      setCarButtonState(false, false);
+    }
     renderActiveView(scenario, lastViewState);
     if (animHandle !== null && activeTraceFrames && !preloadedMidAnim) {
       preloadedMidAnim = true;
@@ -760,7 +812,36 @@ function fmtDist(m) {
   return `${(m / 1000).toFixed(3)} km (${Math.round(m)} m)`;
 }
 
-function renderMetrics() {
+function renderMetrics(liveSearch = null) {
+  if (liveSearch) {
+    const { which, frame } = liveSearch;
+    const isBaseOnly = which === 'baseline';
+    const iterCur = fmtNum(frame.iterations);
+    const leafCur = fmtNum(frame.leafEvaluations);
+    const pruneCur = fmtNum(frame.prunedBranches);
+    const bestCur = Number.isFinite(frame.bestCost) ? fmtDist(frame.bestCost) : 'Mencari...';
+    const rows = [
+      ['Iterasi Rekursif (DFS Calls)', isBaseOnly ? iterCur : (lastBase ? fmtNum(lastBase.iterations) : '-'), isBaseOnly ? '-' : iterCur, 'Mencari...'],
+      ['Evaluasi Daun (Leaf Tours)', isBaseOnly ? leafCur : (lastBase ? fmtNum(lastBase.leafEvaluations) : '-'), isBaseOnly ? '-' : leafCur, 'Mencari...'],
+      ['Cabang Dipangkas (Pruned)', isBaseOnly ? '0' : (lastBase ? '0' : '-'), isBaseOnly ? '-' : pruneCur, 'Aktif saat animasi'],
+      ['Waktu Komputasi Murni', 'Mencari...', isBaseOnly ? '-' : 'Mencari...', '-'],
+      ['Total Jarak Rute Optimal', isBaseOnly ? bestCur : '-', isBaseOnly ? '-' : bestCur, 'Simulasi berjalan'],
+      ['Kompleksitas Waktu', 'O((N-1)! * N)', 'O((N-1)!) terburuk, pruned rata-rata', 'Turun eksponensial'],
+    ];
+    metricsBody.innerHTML = rows
+      .map(
+        ([label, bv, pv, diff]) => `
+        <tr>
+          <td>${label}</td>
+          <td class="num">${bv}</td>
+          <td class="num">${pv}</td>
+          <td class="num muted">${diff}</td>
+        </tr>`
+      )
+      .join('');
+    return;
+  }
+
   const b = lastBase;
   const p = lastPruned;
   if (!b && !p) {
@@ -808,6 +889,46 @@ function renderMetrics() {
     .join('');
 }
 
+function finalizeSearchSummary(scenario, shown) {
+  const routeNames = shown.bestRoute.map(idx => `${idx} (${scenario.places[idx].short})`).join(' -> ');
+  const metricType = blockades.length ? 'Jarak Jalan Detour' : 'Total Haversine';
+  routeSummary.textContent = `Rute Optimal: ${routeNames} | ${metricType}: ${fmtDist(shown.bestCost)}`;
+  renderMetrics(null);
+  updateStepUI(scenario);
+}
+
+function finishPendingSearchDisplay(scenario = getScenario()) {
+  if (animHandle !== null) {
+    cancelAnimationFrame(animHandle);
+    animHandle = null;
+  }
+  activeTraceFrames = null;
+  if (!lastShown || !lastShown.bestRoute?.length) return;
+  const label =
+    lastWhich === 'baseline' ? `Baseline DFS (N=${scenario.n})` : `Upgraded DFS + Pruning (N=${scenario.n})`;
+  finalizeSearchSummary(scenario, lastShown);
+  renderActiveView(scenario, {
+    bestRoute: lastShown.bestRoute,
+    activePath: [],
+    trailPaths: [],
+    searching: false,
+    modeLabel: label,
+  });
+}
+
+function buildVisualTimeline(frames) {
+  if (frames.length <= 120) return frames;
+  const stride = Math.ceil(frames.length / 120);
+  const picked = [];
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (i === 0 || i === frames.length - 1 || i % stride === 0 || f.type === 'best') {
+      picked.push(f);
+    }
+  }
+  return picked;
+}
+
 function playFrames(scenario, frames, finalResult, modeLabel, onDone = null) {
   if (animHandle !== null) {
     cancelAnimationFrame(animHandle);
@@ -815,36 +936,74 @@ function playFrames(scenario, frames, finalResult, modeLabel, onDone = null) {
   }
   if (!frames.length) {
     activeTraceFrames = null;
+    finalizeSearchSummary(scenario, finalResult);
     renderActiveView(scenario, {
       bestRoute: finalResult.bestRoute,
+      activePath: [],
+      trailPaths: [],
+      searching: false,
       modeLabel,
     });
     if (onDone) onDone();
     return;
   }
 
+  const timeline = buildVisualTimeline(frames);
+  const stepMs = frames.length <= 40 ? 115 : frames.length <= 120 ? 80 : 65;
+  const trails = [];
   let idx = 0;
-  function tick() {
-    const f = frames[idx];
+  let lastTickTs = 0;
+
+  function pushTrail(path) {
+    if (!path || path.length < 2) return;
+    const prev = trails[trails.length - 1];
+    if (prev && prev.length === path.length && prev.every((v, i) => v === path[i])) return;
+    trails.push(path);
+    if (trails.length > 3) trails.shift();
+  }
+
+  function renderStep(f, stepIdx) {
+    const trailCopy = trails.slice();
     renderActiveView(scenario, {
       activePath: f.path,
+      trailPaths: trailCopy,
       bestRoute: f.bestRoute,
-      modeLabel: `${modeLabel} | step ${idx + 1}/${frames.length}`,
+      searching: true,
+      modeLabel: `${modeLabel} | langkah ${stepIdx + 1}/${timeline.length}`,
     });
+    const bestLive = Number.isFinite(f.bestCost) ? fmtDist(f.bestCost) : '-';
+    routeSummary.textContent =
+      `Mencari rute (${modeLabel}): langkah ${stepIdx + 1}/${timeline.length} | Iterasi ${fmtNum(f.iterations)} | Daun ${fmtNum(f.leafEvaluations)} | Terbaik sementara: ${bestLive}`;
+    renderMetrics({ which: lastWhich, frame: f });
+    pushTrail(f.path);
+  }
+
+  function loop(now) {
+    if (lastTickTs && now - lastTickTs < stepMs) {
+      animHandle = requestAnimationFrame(loop);
+      return;
+    }
+    lastTickTs = now;
+    const f = timeline[idx];
+    renderStep(f, idx);
     idx++;
-    if (idx < frames.length) {
-      animHandle = requestAnimationFrame(tick);
+    if (idx < timeline.length) {
+      animHandle = requestAnimationFrame(loop);
     } else {
       animHandle = null;
       activeTraceFrames = null;
+      finalizeSearchSummary(scenario, finalResult);
       renderActiveView(scenario, {
         bestRoute: finalResult.bestRoute,
+        activePath: [],
+        trailPaths: [],
+        searching: false,
         modeLabel,
       });
       if (onDone) onDone();
     }
   }
-  animHandle = requestAnimationFrame(tick);
+  animHandle = requestAnimationFrame(loop);
 }
 
 async function runSolver(which, carOpts = null) {
@@ -871,8 +1030,6 @@ async function runSolver(which, carOpts = null) {
     lastPruned = solvePruned(matrix, { recordSteps: false });
   }
 
-  renderMetrics();
-
   const shown = which === 'baseline' ? lastBase : lastPruned;
   lastShown = shown;
   const label = which === 'baseline' ? `Baseline DFS (N=${n})` : `Upgraded DFS + Pruning (N=${n})`;
@@ -881,53 +1038,56 @@ async function runSolver(which, carOpts = null) {
     if (preserve) {
       carLatLng = carOpts.savedLatLng || carLatLng;
       carBridge = null;
-      setCarButtonState(false, false);
     }
+    carWasRunningBeforeBarrier = false;
+    pendingCarAutoStart = false;
+    pendingCarPreserve = null;
+    setCarButtonState(false, false);
+    renderMetrics(null);
     routeSummary.textContent = `Tidak ada rute valid (graf terputus oleh ${blockades.length} blokade). Hapus blokade untuk menghitung ulang.`;
-    renderActiveView(scenario, { bestRoute: [], modeLabel: `${label} | Terputus` });
+    renderActiveView(scenario, { bestRoute: [], activePath: [], trailPaths: [], searching: false, modeLabel: `${label} | Terputus` });
     updateStepUI(scenario);
     return;
   }
-
-  const routeNames = shown.bestRoute.map(idx => `${idx} (${places[idx].short})`).join(' -> ');
-  const metricType = blockades.length ? 'Jarak Jalan Detour' : 'Total Haversine';
-  routeSummary.textContent = `Rute Optimal: ${routeNames} | ${metricType}: ${fmtDist(shown.bestCost)}`;
-  updateStepUI(scenario);
 
   if (animate) {
     const trace = which === 'baseline'
       ? solveBaseline(matrix, { recordSteps: true, maxFrames: 1500 })
       : solvePruned(matrix, { recordSteps: true, maxFrames: 1500 });
     activeTraceFrames = trace.frames;
+    if (stepInfo) stepInfo.textContent = 'Mencari rute...';
     if (activeTab === 'peta' && !blockades.length) {
-      renderActiveView(scenario, {
-        bestRoute: [],
-        activePath: [],
-        modeLabel: `${label} | Memuat jalur jalan animasi...`,
-      });
-      await preloadRoadEdges(places, trace.frames, (done, total) => {
-        if (seq !== solveSeq || activeTab !== 'peta') return;
-        renderActiveView(scenario, {
-          bestRoute: [],
-          activePath: [],
-          modeLabel: `${label} | Memuat jalan animasi (${done}/${total})...`,
-        });
-      });
+      await preloadRoadEdges(places, trace.frames);
       if (seq !== solveSeq) return;
       preloadedMidAnim = true;
     }
     playFrames(scenario, trace.frames, shown, label, () => {
-      if (carOpts?.autoStartCar) startCarAnimation(false);
+      if (!carOpts?.autoStartCar) return;
+      if (activeTab === 'peta' && !getActiveRoadData(shown.bestRoute, viewStateWithExtras())) {
+        pendingCarAutoStart = true;
+        renderActiveView(scenario, lastViewState);
+      } else {
+        startCarAnimation(false);
+      }
     });
   } else {
+    finalizeSearchSummary(scenario, shown);
     renderActiveView(scenario, {
       bestRoute: shown.bestRoute,
+      activePath: [],
+      trailPaths: [],
+      searching: false,
       modeLabel: label,
     });
     if (preserve) {
       await reanchorCarOnSpot(scenario, shown.bestRoute, carOpts);
     } else if (carOpts?.autoStartCar) {
-      startCarAnimation(false);
+      if (activeTab === 'peta' && !getActiveRoadData(shown.bestRoute, viewStateWithExtras())) {
+        pendingCarAutoStart = true;
+        renderActiveView(scenario, lastViewState);
+      } else {
+        startCarAnimation(false);
+      }
     }
   }
 }
