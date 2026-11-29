@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Visualisasi perbandingan kompleksitas waktu DFS Backtracking TSP dan Branch-and-Bound Pruning untuk rute distribusi MBG SPPG Cinere 2 Depok." />
   <title>Rute MBG: DFS Backtracking vs Branch-and-Bound TSP</title>
+  <link rel="canonical" href="http://localhost:4173/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Rute MBG: DFS Backtracking vs Branch-and-Bound TSP" />
+  <meta property="og:description" content="Visualisasi perbandingan kompleksitas waktu DFS Backtracking TSP dan Branch-and-Bound Pruning untuk rute distribusi MBG SPPG Cinere 2 Depok." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -20,6 +29,11 @@
         <small id="nDesc">1 SPPG + 5 sekolah</small>
       </label>
       <label class="control-item">
+        <span>Kecepatan (<strong id="speedValue">21 km/h</strong>)</span>
+        <input id="speedSlider" type="range" min="5" max="80" step="1" value="21" />
+        <small>Default 21 km/h (live)</small>
+      </label>
+      <label class="control-item">
         <span>Mode Eksekusi</span>
         <select id="playMode">
           <option value="instant">Instant (Komputasi Murni)</option>
@@ -27,8 +41,8 @@
         </select>
       </label>
       <div class="btn-group">
-        <button id="btnBaseline" type="button">Run Baseline</button>
-        <button id="btnUpgraded" type="button">Run Upgraded</button>
+        <button id="btnBaseline" type="button" class="secondary-btn">Run Baseline</button>
+        <button id="btnUpgraded" type="button" class="outline-btn">Run Upgraded</button>
         <button id="btnCompare" type="button" class="primary">Compare Both</button>
       </div>
     </div>
@@ -37,17 +51,54 @@
   <main class="layout">
     <section class="card canvas-panel">
       <div class="panel-head">
-        <h2>Graf 2D SPPG &amp; Sekolah (Jarak Haversine)</h2>
-        <div class="legend">
+        <div class="panel-head-row">
+          <h2>Graf 2D &amp; Peta OpenStreetMap</h2>
+          <div class="panel-actions">
+            <div class="tab-toggle" role="group" aria-label="Mode Visualisasi">
+              <button id="tabGraf" class="tab-btn active" type="button" aria-pressed="true">Graf 2D</button>
+              <button id="tabPeta" class="tab-btn" type="button" aria-pressed="false">Peta OpenStreetMap</button>
+            </div>
+            <div class="view-actions" role="group" aria-label="Blokade dan Ukuran Tampilan">
+              <button id="btnBlockadeMode" class="tab-btn danger-toggle" type="button" aria-pressed="false">Mode Blokade</button>
+              <button id="btnExpand" class="tab-btn" type="button" aria-pressed="false">Perbesar</button>
+              <button id="btnFullscreen" class="tab-btn" type="button" aria-pressed="false">Layar Penuh</button>
+            </div>
+          </div>
+        </div>
+        <div class="legend" id="grafLegend">
           <span><i class="dot depot"></i> SPPG (0)</span>
           <span><i class="dot school"></i> Sekolah</span>
           <span><i class="line active"></i> Cabang DFS</span>
-          <span><i class="line best"></i> Rute Optimal</span>
+          <span><i class="line route-multi"></i> Rute per Tujuan</span>
+        </div>
+        <div class="legend" id="petaLegend" style="display:none">
+          <span><i class="dot depot"></i> SPPG (0)</span>
+          <span><i class="dot school map-school"></i> Sekolah</span>
+          <span><i class="line active"></i> Cabang DFS (Jalan)</span>
+          <span><i class="line route-multi"></i> Rute per Tujuan</span>
+          <span><i class="line blocked-line"></i> Blokade</span>
         </div>
       </div>
-      <div class="canvas-wrap">
+      <div class="canvas-wrap" id="grafWrap">
         <canvas id="graphCanvas"></canvas>
       </div>
+      <div class="canvas-wrap" id="petaWrap" style="display:none">
+        <div id="osmMap" role="region" aria-label="Peta OpenStreetMap lokasi SPPG dan sekolah"></div>
+        <canvas id="mapRouteCanvas"></canvas>
+        <canvas id="mapOverlayCanvas"></canvas>
+        <div id="mapStatusBadge" class="map-status-badge" style="display:none"></div>
+      </div>
+      <div class="route-toolbar">
+        <div class="step-nav" role="group" aria-label="Navigasi Langkah Rute dan Mobil">
+          <button id="btnStepPrev" class="tab-btn" type="button">Prev</button>
+          <span id="stepInfo" class="step-info">Semua Rute</span>
+          <button id="btnStepNext" class="tab-btn" type="button">Next</button>
+          <button id="btnStepAll" class="tab-btn active" type="button" aria-pressed="true">Semua</button>
+          <button id="btnCarPlay" class="tab-btn car-btn" type="button" aria-pressed="false">Jalankan Mobil</button>
+        </div>
+        <div id="blockadeInfo" class="blockade-bar" style="display:none"></div>
+      </div>
+      <div id="mapLocations" class="map-locations" style="display:none" aria-label="Daftar lokasi pada peta"></div>
       <div id="routeSummary" class="route-summary">Klik Compare Both untuk menghitung rute dan membandingkan iterasi.</div>
     </section>
 
@@ -145,6 +196,8 @@
     </section>
   </main>
 
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>
