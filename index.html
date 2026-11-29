@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="Visualisasi perbandingan kompleksitas waktu DFS Backtracking TSP dan Branch-and-Bound Pruning untuk rute distribusi MBG SPPG Cinere 2 Depok." />
+  <title>Rute MBG: DFS Backtracking vs Branch-and-Bound TSP</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Optimasi Rute MBG (Single Algorithm Upgrade)</h1>
+      <p>DFS Backtracking TSP vs DFS Backtracking + Branch-and-Bound Pruning pada SPPG Cinere 2 Depok</p>
+    </div>
+    <div class="controls">
+      <label class="control-item">
+        <span>Lokasi (N = <strong id="nValue">6</strong>)</span>
+        <input id="nSlider" type="range" min="4" max="11" value="6" />
+        <small id="nDesc">1 SPPG + 5 sekolah</small>
+      </label>
+      <label class="control-item">
+        <span>Mode Eksekusi</span>
+        <select id="playMode">
+          <option value="instant">Instant (Komputasi Murni)</option>
+          <option value="animate">Animated (Visualisasi Langkah)</option>
+        </select>
+      </label>
+      <div class="btn-group">
+        <button id="btnBaseline" type="button">Run Baseline</button>
+        <button id="btnUpgraded" type="button">Run Upgraded</button>
+        <button id="btnCompare" type="button" class="primary">Compare Both</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card canvas-panel">
+      <div class="panel-head">
+        <h2>Graf 2D SPPG &amp; Sekolah (Jarak Haversine)</h2>
+        <div class="legend">
+          <span><i class="dot depot"></i> SPPG (0)</span>
+          <span><i class="dot school"></i> Sekolah</span>
+          <span><i class="line active"></i> Cabang DFS</span>
+          <span><i class="line best"></i> Rute Optimal</span>
+        </div>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="graphCanvas"></canvas>
+      </div>
+      <div id="routeSummary" class="route-summary">Klik Compare Both untuk menghitung rute dan membandingkan iterasi.</div>
+    </section>
+
+    <section class="side-panel">
+      <div class="card">
+        <h2>Perbandingan Metrik &amp; Kompleksitas Waktu</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Metrik</th>
+              <th>Baseline (DFS)</th>
+              <th>Upgraded (DFS + Pruning)</th>
+              <th>Selisih</th>
+            </tr>
+          </thead>
+          <tbody id="metricsBody">
+            <tr><td colspan="4" class="muted">Belum dijalankan</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Penjelasan Modifikasi (Tetap 1 Algoritma)</h2>
+        <div class="explain-grid">
+          <div class="explain-box">
+            <h3>Algoritma Awal (Baseline)</h3>
+            <p>DFS Backtracking rekursif yang mencoba seluruh permutasi <code>(N-1)!</code> sekolah secara berurutan dan baru menjumlahkan biaya di daun rekursi. Kompleksitas waktu: <code>O((N-1)! * N)</code>.</p>
+          </div>
+          <div class="explain-box">
+            <h3>Algoritma Diperbarui (Upgraded)</h3>
+            <p>Kerangka DFS rekursif yang sama persis, ditambah 3 modifikasi kecil di dalamnya agar cabang mati dipangkas lebih awal tanpa mengganti algoritma. Kompleksitas kasus terburuk tetap <code>O((N-1)!)</code>, tetapi jumlah iterasi rata-rata turun di atas 90% pada <code>N &gt;= 9</code>.</p>
+          </div>
+        </div>
+        <ul class="changes-list">
+          <li><strong>Modifikasi 1 (Sortir Tetangga Terdekat):</strong> Mengurutkan kandidat sekolah berdasarkan jarak terdekat sebelum rekursi agar batas awal <code>bestCost</code> langsung ketat pada rute pertama.</li>
+          <li><strong>Modifikasi 2 (Akumulasi Biaya Inkremental):</strong> Meneruskan <code>cost + matrix[u][v]</code> di tiap langkah sehingga pengecekan daun berjalan <code>O(1)</code> tanpa menjumlah ulang seluruh rute.</li>
+          <li><strong>Modifikasi 3 (Pangkas Lower Bound O(N)):</strong> Melewati cabang jika <code>nextCost + afterLeaveMin + minSlack &gt;= bestCost</code> karena batas bawah sisa jarak dan return ke depot tidak mungkin mengalahkan rute terbaik.</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>Perbandingan Kode Inti (Side-by-Side Diff)</h2>
+        <div class="diff-grid">
+          <div class="code-col">
+            <div class="code-title">Baseline: <code>solveBaseline()</code></div>
+<pre><code>function dfs(u, visitedMask, depth) {
+  iterations++
+  if (depth === n) {
+    leafEvaluations++
+    const candidate = [...path, 0]
+    const total = routeDistance(matrix, candidate)
+    if (total &lt; bestCost) {
+      bestCost = total
+      bestRoute = candidate
+    }
+    return
+  }
+  for (let v = 1; v &lt; n; v++) {
+    if (visitedMask &amp; (1 &lt;&lt; v)) continue
+    path.push(v)
+    dfs(v, visitedMask | (1 &lt;&lt; v), depth + 1)
+    path.pop()
+  }
+}</code></pre>
+          </div>
+          <div class="code-col">
+            <div class="code-title">Upgraded: <code>solvePruned()</code></div>
+<pre><code>function dfs(u, visitedMask, depth, <mark>cost, remMin</mark>) {
+  iterations++
+  if (depth === n) {
+    leafEvaluations++
+    <mark>const total = cost + matrix[u][0]</mark>
+    if (total &lt; bestCost) {
+      bestCost = total
+      bestRoute = [...path, 0]
+    }
+    return
+  }
+  <mark>const afterLeaveMin = u === 0 ? remMin : remMin - minOut[u]</mark>
+  <mark>const minSlack = minDepotSlack(visitedMask)</mark>
+  for (const v of <mark>neighbors[u]</mark>) {
+    if (visitedMask &amp; (1 &lt;&lt; v)) continue
+    <mark>const nextCost = cost + matrix[u][v]</mark>
+    <mark>if (nextCost + afterLeaveMin + minSlack &gt;= bestCost) {</mark>
+      <mark>prunedBranches++; continue</mark>
+    <mark>}</mark>
+    path.push(v)
+    dfs(v, visitedMask | (1 &lt;&lt; v), depth + 1, <mark>nextCost, afterLeaveMin</mark>)
+    path.pop()
+  }
+}</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
