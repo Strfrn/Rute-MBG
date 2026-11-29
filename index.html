@@ -141,65 +141,65 @@
 
       <div class="card">
         <h2>Perbandingan Kode Inti &amp; Hitung Kompleksitas Per Baris</h2>
-        <p class="note-flat">Cara baca mudah: <code>1</code> = 1 langkah tiap dipanggil, <code>n</code> = sepanjang jumlah titik 1..n, <code>(n-1)!</code> = batas atas panggilan <code>dfs()</code>. Baris hijau menandai perubahan di dalam fungsi <code>dfs()</code> yang sama.</p>
+        <p class="note-flat">Cara baca mudah: <code>1</code> = 1 langkah, <code>n</code> = sepanjang jumlah titik 1..n. Tiap baris dihitung untuk 1 kali masuk <code>dfs()</code>, lalu totalnya dikali banyak panggilan <code>dfs()</code> (maksimal <code>(n-1)!</code>). Baris hijau menandai ubahan di fungsi yang sama.</p>
         <div class="diff-grid">
           <div class="code-col">
             <div class="code-title">DFS Awal: <code>solveDfsAwal()</code></div>
-<pre><code>function dfs(u, visitedMask, depth) {          // ~(n-1)! kali
-  iterations++                                 // (n-1)!
-  if (depth === n) {                           // (n-1)!
-    leafEvaluations++                          // (n-1)!
-    const candidate = [...path, 0]             // (n-1)! * n
-    const total = routeDistance(matrix, candidate) // (n-1)! * n
-    if (total &lt; bestCost) {                    // (n-1)!
-      bestCost = total                         // (n-1)!
-      bestRoute = candidate                    // (n-1)!
+<pre><code>function dfs(u, visitedMask, depth) {          // dipanggil ~(n-1)! kali
+  iterations++                                 // 1
+  if (depth === n) {                           // 1
+    leafEvaluations++                          // 1
+    const candidate = [...path, 0]             // n
+    const total = routeDistance(matrix, candidate) // n
+    if (total &lt; bestCost) {                    // 1
+      bestCost = total                         // 1
+      bestRoute = candidate                    // 1
     }
-    return                                     // (n-1)!
+    return                                     // 1
   }
-  for (let v = 1; v &lt; n; v++) {                // (n-1)! * n
-    if (visitedMask &amp; (1 &lt;&lt; v)) continue       // (n-1)! * n
-    path.push(v)                               // (n-1)!
+  for (let v = 1; v &lt; n; v++) {                // n
+    if (visitedMask &amp; (1 &lt;&lt; v)) continue       // n
+    path.push(v)                               // 1
     dfs(v, visitedMask | (1 &lt;&lt; v), depth + 1)
-    path.pop()                                 // (n-1)!
+    path.pop()                                 // 1
   }
 }</code></pre>
             <div class="complexity-total">
-              <span><strong>Jumlah baris:</strong> <code>9*(n-1)! + 4*n*(n-1)!</code></span>
-              <span><strong>Perbedaan di ujung rute:</strong> <code>routeDistance()</code> butuh <code>n</code> langkah per rute (<code>(n-1)! * n</code>)</span>
-              <span><strong>Hasil akhir:</strong> <code>O((n - 1)! * n)</code></span>
+              <span><strong>Jumlah baris (1x dfs):</strong> <code>1 + 1 + 1 + n + n + 1 + 1 + 1 + 1 + n + n + 1 + 1</code></span>
+              <span><strong>Total 1x dfs:</strong> <code>9 + 4*n</code></span>
+              <span><strong>Hasil akhir:</strong> <code>(n - 1)! * (9 + 4*n) = O((n - 1)! * n)</code></span>
             </div>
           </div>
           <div class="code-col">
             <div class="code-title">DFS Ubahan: <code>solveDfsUbahan()</code></div>
-<pre><code>function dfs(u, visitedMask, depth, <mark>cost, remMin</mark>) { // ~(n-1)! kali
-  iterations++                                 // (n-1)!
-  if (depth === n) {                           // (n-1)!
-    leafEvaluations++                          // (n-1)!
-    <mark>const total = cost + matrix[u][0]</mark>          // (n-1)! (cuma 1)
-    if (total &lt; bestCost) {                    // (n-1)!
-      bestCost = total                         // (n-1)!
-      bestRoute = [...path, 0]                 // (n-1)! * n
+<pre><code>function dfs(u, visitedMask, depth, <mark>cost, remMin</mark>) { // dipanggil &lt;= (n-1)! kali
+  iterations++                                 // 1
+  if (depth === n) {                           // 1
+    leafEvaluations++                          // 1
+    <mark>const total = cost + matrix[u][0]</mark>          // 1
+    if (total &lt; bestCost) {                    // 1
+      bestCost = total                         // 1
+      bestRoute = [...path, 0]                 // n
     }
-    return                                     // (n-1)!
+    return                                     // 1
   }
-  <mark>const afterLeaveMin = u === 0 ? remMin : remMin - minOut[u]</mark> // (n-1)!
-  <mark>const minSlack = minDepotSlack(visitedMask)</mark>  // (n-1)! * n
-  for (const v of <mark>neighbors[u]</mark>) {              // (n-1)! * n
-    if (visitedMask &amp; (1 &lt;&lt; v)) continue       // (n-1)! * n
-    <mark>const nextCost = cost + matrix[u][v]</mark>       // (n-1)! * n
-    <mark>if (nextCost + afterLeaveMin + minSlack &gt;= bestCost) {</mark> // (n-1)! * n
-      <mark>skippedBranches++; continue</mark>              // (n-1)! * n
+  <mark>const afterLeaveMin = u === 0 ? remMin : remMin - minOut[u]</mark> // 1
+  <mark>const minSlack = minDepotSlack(visitedMask)</mark>  // n
+  for (const v of <mark>neighbors[u]</mark>) {              // n
+    if (visitedMask &amp; (1 &lt;&lt; v)) continue       // n
+    <mark>const nextCost = cost + matrix[u][v]</mark>       // n
+    <mark>if (nextCost + afterLeaveMin + minSlack &gt;= bestCost) {</mark> // n
+      <mark>skippedBranches++; continue</mark>              // n
     <mark>}</mark>
-    path.push(v)                               // (n-1)!
+    path.push(v)                               // 1
     dfs(v, visitedMask | (1 &lt;&lt; v), depth + 1, <mark>nextCost, afterLeaveMin</mark>)
-    path.pop()                                 // (n-1)!
+    path.pop()                                 // 1
   }
 }</code></pre>
             <div class="complexity-total">
-              <span><strong>Jumlah baris (batas atas):</strong> <code>10*(n-1)! + 7*n*(n-1)!</code></span>
-              <span><strong>Perbedaan di ujung rute:</strong> <code>cost + matrix[u][0]</code> cuma <code>1</code> langkah per rute (<code>(n-1)!</code>)</span>
-              <span><strong>Hasil akhir (batas atas):</strong> <code>O((n - 1)! * n)</code>, di praktik jauh lebih cepat karena banyak cabang langsung berhenti lebih awal</span>
+              <span><strong>Jumlah baris (1x dfs):</strong> <code>1 + 1 + 1 + 1 + 1 + 1 + n + 1 + 1 + n + n + n + n + n + n + 1 + 1</code></span>
+              <span><strong>Total 1x dfs:</strong> <code>10 + 7*n</code></span>
+              <span><strong>Hasil akhir (batas atas):</strong> <code>(n - 1)! * (10 + 7*n) = O((n - 1)! * n)</code>, lebih cepat di praktik karena cabang dihentikan lebih awal &amp; ujung rute cuma <code>1</code></span>
             </div>
           </div>
         </div>
