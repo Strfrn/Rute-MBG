@@ -797,6 +797,35 @@ mark {
   border-radius: 3px;
 }
 
+.note-flat {
+  margin: -4px 0 10px;
+  font-size: 12px;
+  color: var(--subtle);
+  line-height: 1.45;
+}
+
+.complexity-total {
+  padding: 8px 10px;
+  border-top: 2px solid var(--border);
+  background: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.complexity-total code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: var(--bg);
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  word-break: break-word;
+}
+
 @media (max-width: 1024px) {
   .layout,
   .explain-grid,

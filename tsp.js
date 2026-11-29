@@ -14,7 +14,7 @@ function handleSmallOrEmpty(matrix, startMs, recordSteps) {
       bestCost: Infinity,
       iterations: 0,
       leafEvaluations: 0,
-      prunedBranches: 0,
+      skippedBranches: 0,
       elapsedMs: performance.now() - startMs,
       frames: [],
     };
@@ -26,10 +26,10 @@ function handleSmallOrEmpty(matrix, startMs, recordSteps) {
       bestCost: 0,
       iterations: 1,
       leafEvaluations: 1,
-      prunedBranches: 0,
+      skippedBranches: 0,
       elapsedMs: performance.now() - startMs,
       frames: recordSteps
-        ? [{ type: 'best', path: [0], bestRoute, bestCost: 0, iterations: 1, leafEvaluations: 1, prunedBranches: 0 }]
+        ? [{ type: 'best', path: [0], bestRoute, bestCost: 0, iterations: 1, leafEvaluations: 1, skippedBranches: 0 }]
         : [],
     };
   }
@@ -43,17 +43,17 @@ function handleSmallOrEmpty(matrix, startMs, recordSteps) {
       bestCost,
       iterations: 2,
       leafEvaluations: 1,
-      prunedBranches: 0,
+      skippedBranches: 0,
       elapsedMs: performance.now() - startMs,
       frames: recordSteps
-        ? [{ type: valid ? 'best' : 'leaf', path: [0, 1], bestRoute, bestCost, iterations: 2, leafEvaluations: 1, prunedBranches: 0 }]
+        ? [{ type: valid ? 'best' : 'leaf', path: [0, 1], bestRoute, bestCost, iterations: 2, leafEvaluations: 1, skippedBranches: 0 }]
         : [],
     };
   }
   return null;
 }
 
-export function solveBaseline(matrix, options = {}) {
+export function solveDfsAwal(matrix, options = {}) {
   const { recordSteps = false, maxFrames = 1500 } = options;
   const t0 = performance.now();
 
@@ -65,7 +65,7 @@ export function solveBaseline(matrix, options = {}) {
   let bestRoute = [];
   let iterations = 0;
   let leafEvaluations = 0;
-  const prunedBranches = 0;
+  const skippedBranches = 0;
   const frames = [];
   const path = [0];
 
@@ -78,7 +78,7 @@ export function solveBaseline(matrix, options = {}) {
       bestCost,
       iterations,
       leafEvaluations,
-      prunedBranches,
+      skippedBranches,
     });
   }
 
@@ -115,13 +115,13 @@ export function solveBaseline(matrix, options = {}) {
     bestCost,
     iterations,
     leafEvaluations,
-    prunedBranches,
+    skippedBranches,
     elapsedMs: performance.now() - t0,
     frames,
   };
 }
 
-export function solvePruned(matrix, options = {}) {
+export function solveDfsUbahan(matrix, options = {}) {
   const { recordSteps = false, maxFrames = 1500 } = options;
   const t0 = performance.now();
 
@@ -133,11 +133,11 @@ export function solvePruned(matrix, options = {}) {
   let bestRoute = [];
   let iterations = 0;
   let leafEvaluations = 0;
-  let prunedBranches = 0;
+  let skippedBranches = 0;
   const frames = [];
   const path = [0];
 
-  // Modification 1: precompute minimum outgoing edge, depot return slack, and sort candidates nearest-first
+  // Modifikasi 1: urutkan tujuan terdekat dari setiap lokasi agar rute bagus cepat ditemukan
   const minOut = new Array(n).fill(Infinity);
   const depotSlack = new Array(n).fill(0);
   const neighbors = Array.from({ length: n }, () => []);
@@ -160,7 +160,7 @@ export function solvePruned(matrix, options = {}) {
       bestCost: Infinity,
       iterations: 1,
       leafEvaluations: 0,
-      prunedBranches: 0,
+      skippedBranches: 0,
       elapsedMs: performance.now() - t0,
       frames: [],
     };
@@ -175,7 +175,7 @@ export function solvePruned(matrix, options = {}) {
       bestCost,
       iterations,
       leafEvaluations,
-      prunedBranches,
+      skippedBranches,
     });
   }
 
@@ -187,13 +187,13 @@ export function solvePruned(matrix, options = {}) {
     return s;
   }
 
-  // Shared DFS structure with cumulative cost and admissible lower-bound pruning
+  // Kerangka dfs yang sama, ditambah akumulasi jarak dan cek batas sisa perjalanan
   function dfs(u, visitedMask, depth, cost, remMin) {
     iterations++;
 
     if (depth === n) {
       leafEvaluations++;
-      // Modification 2: O(1) tour closure using accumulated cost instead of scanning path
+      // Modifikasi 2: tutup rute pulang ke depot dalam 1 langkah tanpa loop ulang jalur
       const total = cost + matrix[u][0];
       if (total < bestCost) {
         bestCost = total;
@@ -211,9 +211,9 @@ export function solvePruned(matrix, options = {}) {
     for (const v of neighbors[u]) {
       if (visitedMask & (1 << v)) continue;
       const nextCost = cost + matrix[u][v];
-      // Modification 3: prune branch when accumulated cost plus admissible lower bound cannot beat bestCost
+      // Modifikasi 3: hentikan cabang jika biaya sementara + estimasi sisa minimal tidak bisa mengalahkan bestCost
       if (nextCost + afterLeaveMin + minSlack >= bestCost) {
-        prunedBranches++;
+        skippedBranches++;
         capture('prune');
         continue;
       }
@@ -231,7 +231,7 @@ export function solvePruned(matrix, options = {}) {
     bestCost,
     iterations,
     leafEvaluations,
-    prunedBranches,
+    skippedBranches,
     elapsedMs: performance.now() - t0,
     frames,
   };

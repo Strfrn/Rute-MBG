@@ -1,5 +1,5 @@
 import { PLACES, buildDistanceMatrix, projectPoints } from './data.js';
-import { solveBaseline, solvePruned } from './tsp.js';
+import { solveDfsAwal, solveDfsUbahan } from './tsp.js';
 import { drawGraph } from './canvas.js';
 import { snapRoadBarrier, computeBlockedRoadGraph, findDetourPath } from './roadRouter.js';
 import {
@@ -23,8 +23,8 @@ const nDesc = document.getElementById('nDesc');
 const speedSlider = document.getElementById('speedSlider');
 const speedValue = document.getElementById('speedValue');
 const playMode = document.getElementById('playMode');
-const btnBaseline = document.getElementById('btnBaseline');
-const btnUpgraded = document.getElementById('btnUpgraded');
+const btnDfsAwal = document.getElementById('btnDfsAwal');
+const btnDfsUbahan = document.getElementById('btnDfsUbahan');
 const btnCompare = document.getElementById('btnCompare');
 const canvas = document.getElementById('graphCanvas');
 const metricsBody = document.getElementById('metricsBody');
@@ -60,8 +60,8 @@ let carBridgeStartProgress = -1;
 let pendingCarPreserve = null;
 let pendingCarAutoStart = false;
 let carWasRunningBeforeBarrier = false;
-let lastBase = null;
-let lastPruned = null;
+let lastDfsAwal = null;
+let lastDfsUbahan = null;
 let lastShown = null;
 let lastWhich = 'both';
 let activeTab = 'graf';
@@ -815,18 +815,18 @@ function fmtDist(m) {
 function renderMetrics(liveSearch = null) {
   if (liveSearch) {
     const { which, frame } = liveSearch;
-    const isBaseOnly = which === 'baseline';
+    const isAwalOnly = which === 'awal';
     const iterCur = fmtNum(frame.iterations);
     const leafCur = fmtNum(frame.leafEvaluations);
-    const pruneCur = fmtNum(frame.prunedBranches);
+    const skipCur = fmtNum(frame.skippedBranches);
     const bestCur = Number.isFinite(frame.bestCost) ? fmtDist(frame.bestCost) : 'Mencari...';
     const rows = [
-      ['Iterasi Rekursif (DFS Calls)', isBaseOnly ? iterCur : (lastBase ? fmtNum(lastBase.iterations) : '-'), isBaseOnly ? '-' : iterCur, 'Mencari...'],
-      ['Evaluasi Daun (Leaf Tours)', isBaseOnly ? leafCur : (lastBase ? fmtNum(lastBase.leafEvaluations) : '-'), isBaseOnly ? '-' : leafCur, 'Mencari...'],
-      ['Cabang Dipangkas (Pruned)', isBaseOnly ? '0' : (lastBase ? '0' : '-'), isBaseOnly ? '-' : pruneCur, 'Aktif saat animasi'],
-      ['Waktu Komputasi Murni', 'Mencari...', isBaseOnly ? '-' : 'Mencari...', '-'],
-      ['Total Jarak Rute Optimal', isBaseOnly ? bestCur : '-', isBaseOnly ? '-' : bestCur, 'Simulasi berjalan'],
-      ['Kompleksitas Waktu', 'O((N-1)! * N)', 'O((N-1)!) terburuk, pruned rata-rata', 'Turun eksponensial'],
+      ['Iterasi Rekursif (Panggil dfs)', isAwalOnly ? iterCur : (lastDfsAwal ? fmtNum(lastDfsAwal.iterations) : '-'), isAwalOnly ? '-' : iterCur, 'Mencari...'],
+      ['Evaluasi Rute Lengkap (Daun)', isAwalOnly ? leafCur : (lastDfsAwal ? fmtNum(lastDfsAwal.leafEvaluations) : '-'), isAwalOnly ? '-' : leafCur, 'Mencari...'],
+      ['Cabang Dihentikan Awal', isAwalOnly ? '0' : (lastDfsAwal ? '0' : '-'), isAwalOnly ? '-' : skipCur, 'Aktif saat animasi'],
+      ['Waktu Komputasi Murni', 'Mencari...', isAwalOnly ? '-' : 'Mencari...', '-'],
+      ['Total Jarak Rute Optimal', isAwalOnly ? bestCur : '-', isAwalOnly ? '-' : bestCur, 'Simulasi berjalan'],
+      ['Kompleksitas Waktu', 'O((n-1)! * n)', 'O((n-1)!) terburuk, rata-rata jauh lebih kecil', 'Turun drastis'],
     ];
     metricsBody.innerHTML = rows
       .map(
@@ -842,8 +842,8 @@ function renderMetrics(liveSearch = null) {
     return;
   }
 
-  const b = lastBase;
-  const p = lastPruned;
+  const b = lastDfsAwal;
+  const p = lastDfsUbahan;
   if (!b && !p) {
     metricsBody.innerHTML = '<tr><td colspan="4" class="muted">Belum dijalankan</td></tr>';
     return;
@@ -853,7 +853,7 @@ function renderMetrics(liveSearch = null) {
     ? `${((1 - p.iterations / b.iterations) * 100).toFixed(2)}% lebih sedikit`
     : '-';
   const leafDiff = b && p && b.leafEvaluations > 0
-    ? `${((1 - p.leafEvaluations / b.leafEvaluations) * 100).toFixed(2)}% dipangkas`
+    ? `${((1 - p.leafEvaluations / b.leafEvaluations) * 100).toFixed(2)}% berkurang`
     : '-';
   const timeDiff = b && p && p.elapsedMs > 0
     ? `${(b.elapsedMs / p.elapsedMs).toFixed(1)}x lebih cepat`
@@ -868,12 +868,12 @@ function renderMetrics(liveSearch = null) {
       : '-';
 
   const rows = [
-    ['Iterasi Rekursif (DFS Calls)', b ? fmtNum(b.iterations) : '-', p ? fmtNum(p.iterations) : '-', iterDiff],
-    ['Evaluasi Daun (Leaf Tours)', b ? fmtNum(b.leafEvaluations) : '-', p ? fmtNum(p.leafEvaluations) : '-', leafDiff],
-    ['Cabang Dipangkas (Pruned)', b ? fmtNum(b.prunedBranches) : '-', p ? fmtNum(p.prunedBranches) : '-', p ? 'Aktif via Lower Bound' : '-'],
+    ['Iterasi Rekursif (Panggil dfs)', b ? fmtNum(b.iterations) : '-', p ? fmtNum(p.iterations) : '-', iterDiff],
+    ['Evaluasi Rute Lengkap (Daun)', b ? fmtNum(b.leafEvaluations) : '-', p ? fmtNum(p.leafEvaluations) : '-', leafDiff],
+    ['Cabang Dihentikan Awal', b ? fmtNum(b.skippedBranches) : '-', p ? fmtNum(p.skippedBranches) : '-', p ? 'Aktif via Cek Sisa Jarak' : '-'],
     ['Waktu Komputasi Murni', b ? `${b.elapsedMs.toFixed(3)} ms` : '-', p ? `${p.elapsedMs.toFixed(3)} ms` : '-', timeDiff],
     ['Total Jarak Rute Optimal', b ? fmtDist(b.bestCost) : '-', p ? fmtDist(p.bestCost) : '-', distParity],
-    ['Kompleksitas Waktu', 'O((N-1)! * N)', 'O((N-1)!) terburuk, pruned rata-rata', 'Turun eksponensial'],
+    ['Kompleksitas Waktu', 'O((n-1)! * n)', 'O((n-1)!) terburuk, rata-rata jauh lebih kecil', 'Turun drastis'],
   ];
 
   metricsBody.innerHTML = rows
@@ -905,7 +905,7 @@ function finishPendingSearchDisplay(scenario = getScenario()) {
   activeTraceFrames = null;
   if (!lastShown || !lastShown.bestRoute?.length) return;
   const label =
-    lastWhich === 'baseline' ? `Baseline DFS (N=${scenario.n})` : `Upgraded DFS + Pruning (N=${scenario.n})`;
+    lastWhich === 'awal' ? `DFS Awal (N=${scenario.n})` : `DFS Ubahan (N=${scenario.n})`;
   finalizeSearchSummary(scenario, lastShown);
   renderActiveView(scenario, {
     bestRoute: lastShown.bestRoute,
@@ -1023,16 +1023,16 @@ async function runSolver(which, carOpts = null) {
   const { n, places, matrix } = scenario;
   const animate = playMode.value === 'animate' && !preserve;
 
-  if (which === 'baseline' || which === 'both') {
-    lastBase = solveBaseline(matrix, { recordSteps: false });
+  if (which === 'awal' || which === 'both') {
+    lastDfsAwal = solveDfsAwal(matrix, { recordSteps: false });
   }
-  if (which === 'upgraded' || which === 'both') {
-    lastPruned = solvePruned(matrix, { recordSteps: false });
+  if (which === 'ubahan' || which === 'both') {
+    lastDfsUbahan = solveDfsUbahan(matrix, { recordSteps: false });
   }
 
-  const shown = which === 'baseline' ? lastBase : lastPruned;
+  const shown = which === 'awal' ? lastDfsAwal : lastDfsUbahan;
   lastShown = shown;
-  const label = which === 'baseline' ? `Baseline DFS (N=${n})` : `Upgraded DFS + Pruning (N=${n})`;
+  const label = which === 'awal' ? `DFS Awal (N=${n})` : `DFS Ubahan (N=${n})`;
 
   if (!Number.isFinite(shown.bestCost) || shown.bestRoute.length < 2) {
     if (preserve) {
@@ -1051,9 +1051,9 @@ async function runSolver(which, carOpts = null) {
   }
 
   if (animate) {
-    const trace = which === 'baseline'
-      ? solveBaseline(matrix, { recordSteps: true, maxFrames: 1500 })
-      : solvePruned(matrix, { recordSteps: true, maxFrames: 1500 });
+    const trace = which === 'awal'
+      ? solveDfsAwal(matrix, { recordSteps: true, maxFrames: 1500 })
+      : solveDfsUbahan(matrix, { recordSteps: true, maxFrames: 1500 });
     activeTraceFrames = trace.frames;
     if (stepInfo) stepInfo.textContent = 'Mencari rute...';
     if (activeTab === 'peta' && !blockades.length) {
@@ -1098,8 +1098,8 @@ async function updateScenarioView() {
   focusLeg = -1;
   nValue.textContent = String(n);
   nDesc.textContent = `1 SPPG + ${n - 1} sekolah`;
-  lastBase = null;
-  lastPruned = null;
+  lastDfsAwal = null;
+  lastDfsUbahan = null;
   lastShown = null;
   needMapFit = true;
   if (blockades.length) {
@@ -1112,7 +1112,7 @@ async function updateScenarioView() {
   renderMetrics();
   renderBlockadeBar();
   updateStepUI(scenario);
-  routeSummary.textContent = `Siap menguji N=${n} lokasi. Klik Compare Both untuk mulai.`;
+  routeSummary.textContent = `Siap menguji N=${n} lokasi. Klik Bandingkan Keduanya untuk mulai.`;
   renderActiveView(scenario, { bestRoute: [], modeLabel: `Preview Lokasi (N=${n})` });
   if (activeTab === 'peta') {
     requestAnimationFrame(() => {
@@ -1133,8 +1133,8 @@ if (speedSlider && speedValue) {
 }
 
 nSlider.addEventListener('input', updateScenarioView);
-btnBaseline.addEventListener('click', () => runSolver('baseline'));
-btnUpgraded.addEventListener('click', () => runSolver('upgraded'));
+btnDfsAwal.addEventListener('click', () => runSolver('awal'));
+btnDfsUbahan.addEventListener('click', () => runSolver('ubahan'));
 btnCompare.addEventListener('click', () => runSolver('both'));
 window.addEventListener('resize', () => {
   const scenario = getScenario();

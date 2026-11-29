@@ -1,6 +1,6 @@
 # Optimasi rute MBG
 
-Aplikasi visualisasi perbandingan algoritma DFS Backtracking TSP (Baseline) dan DFS Backtracking dengan Branch-and-Bound Pruning (Upgraded) untuk penentuan rute distribusi Makan Bergizi Gratis dari SPPG Cinere 2 Depok ke 10 sekolah sekitar.
+Aplikasi visualisasi perbandingan algoritma DFS Awal dan DFS Ubahan (optimasi di dalam fungsi dfs yang sama) untuk penentuan rute distribusi Makan Bergizi Gratis dari SPPG Cinere 2 Depok ke 10 sekolah sekitar.
 
 ## Fitur utama
 
@@ -34,10 +34,16 @@ Setelah server aktif, buka `http://localhost:4173` di browser. Anda dapat mengub
 
 ## Menjalankan pengujian
 
-Untuk memverifikasi kesamaan biaya optimal Baseline vs Upgraded, kasus batas, dan jalur detour blokade jalan:
+Untuk memverifikasi kesamaan biaya optimal DFS Awal vs DFS Ubahan, kasus batas, dan jalur detour blokade jalan:
 
 ```bash
 npm test
+```
+
+Untuk menjalankan benchmark perbandingan performa:
+
+```bash
+npm run benchmark
 ```
 
 ## Struktur berkas
@@ -45,7 +51,7 @@ npm test
 - `index.html` halaman utama aplikasi dan kontrol simulasi
 - `style.css` tata letak responsif bergaya Flat Design
 - `app.js` pengatur status UI, animasi pencarian DFS, kontrol blokade, dan pergerakan mobil
-- `tsp.js` implementasi algoritma `solveBaseline` dan `solvePruned`
+- `tsp.js` implementasi algoritma `solveDfsAwal` dan `solveDfsUbahan`
 - `data.js` daftar koordinat SPPG serta 10 sekolah, perhitungan Haversine, dan proyeksi graf 2D
 - `canvas.js` perender graf 2D dan sprite kendaraan
 - `map.js` integrasi peta Leaflet, perutean OSRM, garis split dua warna, dan overlay jalur DFS
@@ -53,3 +59,4 @@ npm test
 - `roads-local.json` data graf jalan lokal area Cinere dan Pondok Labu
 - `server.mjs` server HTTP statis bawaan Node.js untuk `npm start`
 - `test.mjs` skrip pengujian otomatis
+- `benchmark.mjs` skrip benchmark performa `DFS Awal` vs `DFS Ubahan`

@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="Visualisasi perbandingan kompleksitas waktu DFS Backtracking TSP dan Branch-and-Bound Pruning untuk rute distribusi MBG SPPG Cinere 2 Depok." />
-  <title>Rute MBG: DFS Backtracking vs Branch-and-Bound TSP</title>
+  <meta name="description" content="Visualisasi perbandingan kompleksitas waktu DFS Awal dan DFS Ubahan di dalam fungsi dfs() untuk rute distribusi MBG SPPG Cinere 2 Depok." />
+  <title>Rute MBG: DFS Awal vs DFS Ubahan</title>
   <link rel="canonical" href="http://localhost:4173/" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Rute MBG: DFS Backtracking vs Branch-and-Bound TSP" />
-  <meta property="og:description" content="Visualisasi perbandingan kompleksitas waktu DFS Backtracking TSP dan Branch-and-Bound Pruning untuk rute distribusi MBG SPPG Cinere 2 Depok." />
+  <meta property="og:title" content="Rute MBG: DFS Awal vs DFS Ubahan" />
+  <meta property="og:description" content="Visualisasi perbandingan kompleksitas waktu DFS Awal dan DFS Ubahan di dalam fungsi dfs() untuk rute distribusi MBG SPPG Cinere 2 Depok." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" />
@@ -19,8 +19,8 @@
 <body>
   <header class="topbar">
     <div>
-      <h1>Optimasi Rute MBG (Single Algorithm Upgrade)</h1>
-      <p>DFS Backtracking TSP vs DFS Backtracking + Branch-and-Bound Pruning pada SPPG Cinere 2 Depok</p>
+      <h1>Optimasi Rute MBG (Satu Algoritma DFS)</h1>
+      <p>DFS Awal vs DFS Ubahan (Modifikasi di Dalam Fungsi dfs) pada SPPG Cinere 2 Depok</p>
     </div>
     <div class="controls">
       <label class="control-item">
@@ -41,9 +41,9 @@
         </select>
       </label>
       <div class="btn-group">
-        <button id="btnBaseline" type="button" class="secondary-btn">Run Baseline</button>
-        <button id="btnUpgraded" type="button" class="outline-btn">Run Upgraded</button>
-        <button id="btnCompare" type="button" class="primary">Compare Both</button>
+        <button id="btnDfsAwal" type="button" class="secondary-btn">DFS Awal</button>
+        <button id="btnDfsUbahan" type="button" class="outline-btn">DFS Ubahan</button>
+        <button id="btnCompare" type="button" class="primary">Bandingkan Keduanya</button>
       </div>
     </div>
   </header>
@@ -99,7 +99,7 @@
         <div id="blockadeInfo" class="blockade-bar" style="display:none"></div>
       </div>
       <div id="mapLocations" class="map-locations" style="display:none" aria-label="Daftar lokasi pada peta"></div>
-      <div id="routeSummary" class="route-summary">Klik Compare Both untuk menghitung rute dan membandingkan iterasi.</div>
+      <div id="routeSummary" class="route-summary">Klik Bandingkan Keduanya untuk menghitung rute dan membandingkan iterasi.</div>
     </section>
 
     <section class="side-panel">
@@ -109,8 +109,8 @@
           <thead>
             <tr>
               <th>Metrik</th>
-              <th>Baseline (DFS)</th>
-              <th>Upgraded (DFS + Pruning)</th>
+              <th>DFS Awal</th>
+              <th>DFS Ubahan</th>
               <th>Selisih</th>
             </tr>
           </thead>
@@ -121,75 +121,86 @@
       </div>
 
       <div class="card">
-        <h2>Penjelasan Modifikasi (Tetap 1 Algoritma)</h2>
+        <h2>Penjelasan Modifikasi (Tetap 1 Algoritma DFS)</h2>
         <div class="explain-grid">
           <div class="explain-box">
-            <h3>Algoritma Awal (Baseline)</h3>
-            <p>DFS Backtracking rekursif yang mencoba seluruh permutasi <code>(N-1)!</code> sekolah secara berurutan dan baru menjumlahkan biaya di daun rekursi. Kompleksitas waktu: <code>O((N-1)! * N)</code>.</p>
+            <h3>DFS Awal</h3>
+            <p>Fungsi rekursif <code>dfs()</code> mencoba seluruh <code>(n-1)!</code> urutan sekolah secara urut indeks, lalu menjumlahkan semua ruas tiap rute lengkap dari awal sampai akhir. Kompleksitas waktu: <code>O((n-1)! * n)</code>.</p>
           </div>
           <div class="explain-box">
-            <h3>Algoritma Diperbarui (Upgraded)</h3>
-            <p>Kerangka DFS rekursif yang sama persis, ditambah 3 modifikasi kecil di dalamnya agar cabang mati dipangkas lebih awal tanpa mengganti algoritma. Kompleksitas kasus terburuk tetap <code>O((N-1)!)</code>, tetapi jumlah iterasi rata-rata turun di atas 90% pada <code>N &gt;= 9</code>.</p>
+            <h3>DFS Ubahan</h3>
+            <p>Tetap memakai fungsi rekursif <code>dfs()</code> yang sama persis, hanya ditambah 3 perubahan ringan di dalamnya agar cabang yang pasti lebih jauh langsung dilewati. Kerja di daun turun menjadi <code>O(1)</code> dan iterasi rata-rata turun di atas 90% saat <code>n &gt;= 9</code>.</p>
           </div>
         </div>
         <ul class="changes-list">
-          <li><strong>Modifikasi 1 (Sortir Tetangga Terdekat):</strong> Mengurutkan kandidat sekolah berdasarkan jarak terdekat sebelum rekursi agar batas awal <code>bestCost</code> langsung ketat pada rute pertama.</li>
-          <li><strong>Modifikasi 2 (Akumulasi Biaya Inkremental):</strong> Meneruskan <code>cost + matrix[u][v]</code> di tiap langkah sehingga pengecekan daun berjalan <code>O(1)</code> tanpa menjumlah ulang seluruh rute.</li>
-          <li><strong>Modifikasi 3 (Pangkas Lower Bound O(N)):</strong> Melewati cabang jika <code>nextCost + afterLeaveMin + minSlack &gt;= bestCost</code> karena batas bawah sisa jarak dan return ke depot tidak mungkin mengalahkan rute terbaik.</li>
+          <li><strong>Modifikasi 1 (Urutkan Tetangga Terdekat):</strong> Kandidat tujuan diurutkan dari jarak terdekat sebelum <code>dfs()</code> jalan supaya rute bagus langsung ditemukan di awal dan batas <code>bestCost</code> cepat kecil.</li>
+          <li><strong>Modifikasi 2 (Akumulasi Jarak di Parameter):</strong> Jarak sementara <code>cost + matrix[u][v]</code> dibawa terus di parameter <code>dfs()</code>, sehingga pas sampai tujuan terakhir cukup tambah <code>matrix[u][0]</code> dalam 1 langkah.</li>
+          <li><strong>Modifikasi 3 (Cek Batas Sisa Jarak):</strong> Sebelum masuk cabang baru, cek apakah <code>nextCost + afterLeaveMin + minSlack &gt;= bestCost</code>. Kalau sudah pasti kalah jauh, cabang dihentikan tanpa mengurangi keoptimalan hasil.</li>
         </ul>
       </div>
 
       <div class="card">
-        <h2>Perbandingan Kode Inti (Side-by-Side Diff)</h2>
+        <h2>Perbandingan Kode Inti &amp; Hitung Kompleksitas Per Baris</h2>
+        <p class="note-flat">Cara baca mudah: <code>1</code> = 1 langkah tiap dipanggil, <code>n</code> = sepanjang jumlah titik 1..n, <code>(n-1)!</code> = batas atas panggilan <code>dfs()</code>. Baris hijau menandai perubahan di dalam fungsi <code>dfs()</code> yang sama.</p>
         <div class="diff-grid">
           <div class="code-col">
-            <div class="code-title">Baseline: <code>solveBaseline()</code></div>
-<pre><code>function dfs(u, visitedMask, depth) {
-  iterations++
-  if (depth === n) {
-    leafEvaluations++
-    const candidate = [...path, 0]
-    const total = routeDistance(matrix, candidate)
-    if (total &lt; bestCost) {
-      bestCost = total
-      bestRoute = candidate
+            <div class="code-title">DFS Awal: <code>solveDfsAwal()</code></div>
+<pre><code>function dfs(u, visitedMask, depth) {          // ~(n-1)! kali
+  iterations++                                 // (n-1)!
+  if (depth === n) {                           // (n-1)!
+    leafEvaluations++                          // (n-1)!
+    const candidate = [...path, 0]             // (n-1)! * n
+    const total = routeDistance(matrix, candidate) // (n-1)! * n
+    if (total &lt; bestCost) {                    // (n-1)!
+      bestCost = total                         // (n-1)!
+      bestRoute = candidate                    // (n-1)!
     }
-    return
+    return                                     // (n-1)!
   }
-  for (let v = 1; v &lt; n; v++) {
-    if (visitedMask &amp; (1 &lt;&lt; v)) continue
-    path.push(v)
+  for (let v = 1; v &lt; n; v++) {                // (n-1)! * n
+    if (visitedMask &amp; (1 &lt;&lt; v)) continue       // (n-1)! * n
+    path.push(v)                               // (n-1)!
     dfs(v, visitedMask | (1 &lt;&lt; v), depth + 1)
-    path.pop()
+    path.pop()                                 // (n-1)!
   }
 }</code></pre>
+            <div class="complexity-total">
+              <span><strong>Jumlah baris:</strong> <code>9*(n-1)! + 4*n*(n-1)!</code></span>
+              <span><strong>Perbedaan di ujung rute:</strong> <code>routeDistance()</code> butuh <code>n</code> langkah per rute (<code>(n-1)! * n</code>)</span>
+              <span><strong>Hasil akhir:</strong> <code>O((n - 1)! * n)</code></span>
+            </div>
           </div>
           <div class="code-col">
-            <div class="code-title">Upgraded: <code>solvePruned()</code></div>
-<pre><code>function dfs(u, visitedMask, depth, <mark>cost, remMin</mark>) {
-  iterations++
-  if (depth === n) {
-    leafEvaluations++
-    <mark>const total = cost + matrix[u][0]</mark>
-    if (total &lt; bestCost) {
-      bestCost = total
-      bestRoute = [...path, 0]
+            <div class="code-title">DFS Ubahan: <code>solveDfsUbahan()</code></div>
+<pre><code>function dfs(u, visitedMask, depth, <mark>cost, remMin</mark>) { // ~(n-1)! kali
+  iterations++                                 // (n-1)!
+  if (depth === n) {                           // (n-1)!
+    leafEvaluations++                          // (n-1)!
+    <mark>const total = cost + matrix[u][0]</mark>          // (n-1)! (cuma 1)
+    if (total &lt; bestCost) {                    // (n-1)!
+      bestCost = total                         // (n-1)!
+      bestRoute = [...path, 0]                 // (n-1)! * n
     }
-    return
+    return                                     // (n-1)!
   }
-  <mark>const afterLeaveMin = u === 0 ? remMin : remMin - minOut[u]</mark>
-  <mark>const minSlack = minDepotSlack(visitedMask)</mark>
-  for (const v of <mark>neighbors[u]</mark>) {
-    if (visitedMask &amp; (1 &lt;&lt; v)) continue
-    <mark>const nextCost = cost + matrix[u][v]</mark>
-    <mark>if (nextCost + afterLeaveMin + minSlack &gt;= bestCost) {</mark>
-      <mark>prunedBranches++; continue</mark>
+  <mark>const afterLeaveMin = u === 0 ? remMin : remMin - minOut[u]</mark> // (n-1)!
+  <mark>const minSlack = minDepotSlack(visitedMask)</mark>  // (n-1)! * n
+  for (const v of <mark>neighbors[u]</mark>) {              // (n-1)! * n
+    if (visitedMask &amp; (1 &lt;&lt; v)) continue       // (n-1)! * n
+    <mark>const nextCost = cost + matrix[u][v]</mark>       // (n-1)! * n
+    <mark>if (nextCost + afterLeaveMin + minSlack &gt;= bestCost) {</mark> // (n-1)! * n
+      <mark>skippedBranches++; continue</mark>              // (n-1)! * n
     <mark>}</mark>
-    path.push(v)
+    path.push(v)                               // (n-1)!
     dfs(v, visitedMask | (1 &lt;&lt; v), depth + 1, <mark>nextCost, afterLeaveMin</mark>)
-    path.pop()
+    path.pop()                                 // (n-1)!
   }
 }</code></pre>
+            <div class="complexity-total">
+              <span><strong>Jumlah baris (batas atas):</strong> <code>10*(n-1)! + 7*n*(n-1)!</code></span>
+              <span><strong>Perbedaan di ujung rute:</strong> <code>cost + matrix[u][0]</code> cuma <code>1</code> langkah per rute (<code>(n-1)!</code>)</span>
+              <span><strong>Hasil akhir (batas atas):</strong> <code>O((n - 1)! * n)</code>, di praktik jauh lebih cepat karena banyak cabang langsung berhenti lebih awal</span>
+            </div>
           </div>
         </div>
       </div>

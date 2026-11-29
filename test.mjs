@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { PLACES, buildDistanceMatrix, projectPoints, haversine } from './data.js';
-import { solveBaseline, solvePruned } from './tsp.js';
+import { solveDfsAwal, solveDfsUbahan } from './tsp.js';
 import { snapRoadBarrier, computeBlockedRoadGraph, findDetourPath } from './roadRouter.js';
 
 function factorial(k) {
@@ -18,38 +18,38 @@ for (const pt of projected) {
 for (let n = 4; n <= 11; n++) {
   const places = PLACES.slice(0, n);
   const matrix = buildDistanceMatrix(places);
-  const base = solveBaseline(matrix);
-  const pruned = solvePruned(matrix);
+  const awal = solveDfsAwal(matrix);
+  const ubahan = solveDfsUbahan(matrix);
 
-  assert.equal(base.bestRoute.length, n + 1, `N=${n}: baseline route length`);
-  assert.equal(pruned.bestRoute.length, n + 1, `N=${n}: pruned route length`);
-  assert.equal(base.bestRoute[0], 0, `N=${n}: baseline starts at depot`);
-  assert.equal(base.bestRoute[n], 0, `N=${n}: baseline ends at depot`);
-  assert.equal(pruned.bestRoute[0], 0, `N=${n}: pruned starts at depot`);
-  assert.equal(pruned.bestRoute[n], 0, `N=${n}: pruned ends at depot`);
+  assert.equal(awal.bestRoute.length, n + 1, `N=${n}: dfs awal route length`);
+  assert.equal(ubahan.bestRoute.length, n + 1, `N=${n}: dfs ubahan route length`);
+  assert.equal(awal.bestRoute[0], 0, `N=${n}: dfs awal starts at depot`);
+  assert.equal(awal.bestRoute[n], 0, `N=${n}: dfs awal ends at depot`);
+  assert.equal(ubahan.bestRoute[0], 0, `N=${n}: dfs ubahan starts at depot`);
+  assert.equal(ubahan.bestRoute[n], 0, `N=${n}: dfs ubahan ends at depot`);
 
-  const diff = Math.abs(base.bestCost - pruned.bestCost);
+  const diff = Math.abs(awal.bestCost - ubahan.bestCost);
   assert.ok(diff < 1e-6, `N=${n}: cost mismatch ${diff}`);
 
-  assert.equal(base.leafEvaluations, factorial(n - 1), `N=${n}: exact baseline leaves`);
-  assert.equal(base.prunedBranches, 0, `N=${n}: baseline never prunes`);
+  assert.equal(awal.leafEvaluations, factorial(n - 1), `N=${n}: exact dfs awal leaves`);
+  assert.equal(awal.skippedBranches, 0, `N=${n}: dfs awal never skips`);
 
   if (n >= 5) {
-    assert.ok(pruned.iterations < base.iterations, `N=${n}: pruned must cut iterations`);
+    assert.ok(ubahan.iterations < awal.iterations, `N=${n}: dfs ubahan must cut iterations`);
   }
   if (n >= 9) {
-    assert.ok(pruned.iterations < base.iterations * 0.1, `N=${n}: expected >90% iteration reduction`);
+    assert.ok(ubahan.iterations < awal.iterations * 0.1, `N=${n}: expected >90% iteration reduction`);
   }
 
-  const pct = ((1 - pruned.iterations / base.iterations) * 100).toFixed(2);
+  const pct = ((1 - ubahan.iterations / awal.iterations) * 100).toFixed(2);
   console.log(
-    `N=${n}: base=${base.iterations} iter (${base.elapsedMs.toFixed(2)} ms) | pruned=${pruned.iterations} iter (${pruned.elapsedMs.toFixed(2)} ms) | reduction=${pct}% | cost=${(pruned.bestCost / 1000).toFixed(3)} km`
+    `N=${n}: awal=${awal.iterations} iter (${awal.elapsedMs.toFixed(2)} ms) | ubahan=${ubahan.iterations} iter (${ubahan.elapsedMs.toFixed(2)} ms) | reduction=${pct}% | cost=${(ubahan.bestCost / 1000).toFixed(3)} km`
   );
 }
 
 // Boundary: N = 1
-const one = solveBaseline([[0]]);
-const oneP = solvePruned([[0]]);
+const one = solveDfsAwal([[0]]);
+const oneP = solveDfsUbahan([[0]]);
 assert.deepEqual(one.bestRoute, [0, 0]);
 assert.equal(one.bestCost, 0);
 assert.deepEqual(oneP.bestRoute, [0, 0]);
@@ -60,10 +60,10 @@ const twoMatrix = [
   [0, 120],
   [120, 0],
 ];
-assert.deepEqual(solveBaseline(twoMatrix).bestRoute, [0, 1, 0]);
-assert.equal(solveBaseline(twoMatrix).bestCost, 240);
-assert.deepEqual(solvePruned(twoMatrix).bestRoute, [0, 1, 0]);
-assert.equal(solvePruned(twoMatrix).bestCost, 240);
+assert.deepEqual(solveDfsAwal(twoMatrix).bestRoute, [0, 1, 0]);
+assert.equal(solveDfsAwal(twoMatrix).bestCost, 240);
+assert.deepEqual(solveDfsUbahan(twoMatrix).bestRoute, [0, 1, 0]);
+assert.equal(solveDfsUbahan(twoMatrix).bestCost, 240);
 
 // Boundary: disconnected node (Infinity edges)
 const discMatrix = [
@@ -72,28 +72,28 @@ const discMatrix = [
   [200, 150, 0, Infinity],
   [Infinity, Infinity, Infinity, 0],
 ];
-const discBase = solveBaseline(discMatrix);
-const discPruned = solvePruned(discMatrix);
-assert.equal(discBase.bestCost, Infinity);
-assert.deepEqual(discBase.bestRoute, []);
-assert.equal(discPruned.bestCost, Infinity);
-assert.deepEqual(discPruned.bestRoute, []);
+const discAwal = solveDfsAwal(discMatrix);
+const discUbahan = solveDfsUbahan(discMatrix);
+assert.equal(discAwal.bestCost, Infinity);
+assert.deepEqual(discAwal.bestRoute, []);
+assert.equal(discUbahan.bestCost, Infinity);
+assert.deepEqual(discUbahan.bestRoute, []);
 
-// Blockade constraint: blocking edge (0,5) forces detour with baseline/pruned parity
+// Blockade constraint: blocking edge (0,5) forces detour with parity
 const blockedMatrix = buildDistanceMatrix(PLACES.slice(0, 6));
 blockedMatrix[0][5] = Infinity;
 blockedMatrix[5][0] = Infinity;
-const blkBase = solveBaseline(blockedMatrix);
-const blkPruned = solvePruned(blockedMatrix);
-assert.ok(Math.abs(blkBase.bestCost - blkPruned.bestCost) < 1e-6, 'Blockade route cost parity');
-for (let k = 0; k < blkPruned.bestRoute.length - 1; k++) {
-  const a = blkPruned.bestRoute[k];
-  const b = blkPruned.bestRoute[k + 1];
+const blkAwal = solveDfsAwal(blockedMatrix);
+const blkUbahan = solveDfsUbahan(blockedMatrix);
+assert.ok(Math.abs(blkAwal.bestCost - blkUbahan.bestCost) < 1e-6, 'Blockade route cost parity');
+for (let k = 0; k < blkUbahan.bestRoute.length - 1; k++) {
+  const a = blkUbahan.bestRoute[k];
+  const b = blkUbahan.bestRoute[k + 1];
   assert.ok(!(a === 0 && b === 5) && !(a === 5 && b === 0), 'Blocked edge must not appear');
 }
 
 // Animation frame cap
-const capped = solveBaseline(buildDistanceMatrix(PLACES.slice(0, 6)), {
+const capped = solveDfsAwal(buildDistanceMatrix(PLACES.slice(0, 6)), {
   recordSteps: true,
   maxFrames: 50,
 });
@@ -103,7 +103,7 @@ assert.ok(capped.frames.length <= 50, 'Frame cap must hold');
 const barrier = await snapRoadBarrier(-6.3145, 106.79555, 45);
 assert.ok(barrier && barrier.dist < 10, 'Road barrier must snap cleanly to street');
 const { matrix: blkRoadMatrix, legGeometries: blkGeoms } = await computeBlockedRoadGraph(PLACES.slice(0, 6), [barrier]);
-const blkDetour = solvePruned(blkRoadMatrix);
+const blkDetour = solveDfsUbahan(blkRoadMatrix);
 assert.ok(blkDetour.bestRoute.length === 7 && Number.isFinite(blkDetour.bestCost), 'Detour route must exist');
 for (let k = 0; k < blkDetour.bestRoute.length - 1; k++) {
   const leg = blkGeoms.get(`${blkDetour.bestRoute[k]}->${blkDetour.bestRoute[k + 1]}`);
