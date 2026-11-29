@@ -1,12 +1,6 @@
-// Kecepatan rata-rata per jenis jalan (km/jam). Ini asumsi, boleh diubah.
-const SPEED_KMH = {
-  trunk: 35, trunk_link: 40,
-  primary: 30, primary_link: 30,
-  secondary: 25, secondary_link: 30,
-  tertiary: 20, tertiary_link: 25,
-  unclassified: 15, residential: 20,
-  living_street: 10, service: 15,
-};
+// Kecepatan kendaraan tetap untuk seluruh jenis jalan.
+export const VEHICLE_SPEED_KMH = 21;
+const VEHICLE_METERS_PER_SEC = (VEHICLE_SPEED_KMH * 1000) / 3600;
 
 // Jarak dua koordinat dalam meter
 export function haversine(a, b) {
@@ -63,8 +57,7 @@ export function buildGraph(osm) {
     if (el.type !== 'way') continue;
     const tags = el.tags || {};
      if (!isDrivable(tags)) continue;
-    const speed = SPEED_KMH[tags.highway] || 20;
-    const metersPerSec = (speed * 1000) / 3600;
+    const metersPerSec = VEHICLE_METERS_PER_SEC;
 
     const oneWay =
       tags.oneway === 'yes' || tags.oneway === '1' ||

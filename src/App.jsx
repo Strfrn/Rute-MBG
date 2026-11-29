@@ -8,7 +8,8 @@ import './App.css';
 import { buildGraph, haversine } from './algorithms/graph.js';
 import { largestComponent, snapPoint } from './algorithms/snap.js';
 import { applyBlockages, makeBlockage } from './algorithms/blockage.js';
-import { dijkstraTrace, dijkstraRadixTrace } from './algorithms/dijkstra.js';
+import { dijkstraTrace } from './algorithms/dijkstra.js';
+import { dijkstraGoalTrace } from './algorithms/dijkstraGoalDirected.js';
 
 const LEG_COLORS = [
   '#2563eb', '#ea580c', '#16a34a', '#7c3aed',
@@ -101,12 +102,15 @@ function makeBlockagePin(label) {
 }
 
 // Hitung rute terbaik murni menggunakan Dijkstra (Greedy Nearest via Dijkstra, tanpa TSP).
-// mode 'pre': Baseline (MinHeap + Map/Set) | mode 'post': Peningkatan (RadixHeap + TypedArray)
+// mode 'pre': Baseline (f = g(v)) | mode 'post': Peningkatan (Goal-Directed f = g(v) + h(v))
 function solve(base, blockages, mode = 'pre') {
   const { g, places, nodes } = base;
   const adj = applyBlockages(g.adj, g.coords, blockages);
   const co = id => g.coords.get(id);
-  const traceFn = mode === 'post' ? dijkstraRadixTrace : dijkstraTrace;
+  const runDijkstra = (start, targets, key) =>
+    mode === 'post'
+      ? dijkstraGoalTrace(adj, g.coords, start, targets, key)
+      : dijkstraTrace(adj, start, targets, key);
   const result = {};
   let unreachable = [];
 
@@ -123,7 +127,7 @@ function solve(base, blockages, mode = 'pre') {
     while (unvisited.size > 0) {
       const targetIdxs = [...unvisited];
       const targetNodes = targetIdxs.map(i => nodes[i]);
-      const res = traceFn(adj, nodes[cur], targetNodes, key);
+      const res = runDijkstra(nodes[cur], targetNodes, key);
       visited += res.stats.visited;
       pushes += res.stats.pushes;
       pops += res.stats.pops;
@@ -154,7 +158,7 @@ function solve(base, blockages, mode = 'pre') {
 
     // Perjalanan pulang ke dapur
     if (cur !== 0) {
-      const ret = traceFn(adj, nodes[cur], [nodes[0]], key);
+      const ret = runDijkstra(nodes[cur], [nodes[0]], key);
       visited += ret.stats.visited;
       pushes += ret.stats.pushes;
       pops += ret.stats.pops;
@@ -552,7 +556,7 @@ export default function App() {
     [base, blockages, runNoncePre]
   );
 
-  // Rute Peningkatan: Dijkstra Radix Heap + Indexed TypedArray
+  // Rute Peningkatan: Goal-Directed Dijkstra (f = g + h)
   const planPost = useMemo(
     () => (base ? solve(base, blockages, 'post') : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -607,8 +611,11 @@ export default function App() {
     const toNodes = valid.map(t => base.nodes[t]);
     const co = id => base.g.coords.get(id);
 
-    const traceFn = mode === 'post' ? dijkstraRadixTrace : dijkstraTrace;
-    const D = toNodes.map(to => traceFn(adjNow, from, [to], objective));
+    const D = toNodes.map(to =>
+      mode === 'post'
+        ? dijkstraGoalTrace(adjNow, base.g.coords, from, [to], objective)
+        : dijkstraTrace(adjNow, from, [to], objective)
+    );
     const routes = D.map((t, k) => ({
       place: valid[k],
       found: t.results[0].found,
@@ -824,14 +831,14 @@ export default function App() {
             <button
               className={'dj-btn' + (mode === 'pre' ? ' on' : '')}
               onClick={() => handleSelectMode('pre')}
-              title="Baseline: Dijkstra Standar (MinHeap + Map/Set)"
+              title="Baseline: Dijkstra Standar f(v) = g(v)"
             >
               Baseline
             </button>
             <button
               className={'dj-btn' + (mode === 'post' ? ' on' : '')}
               onClick={() => handleSelectMode('post')}
-              title="Peningkatan: Dijkstra Radix Heap + Indexed TypedArray"
+              title="Peningkatan: Goal-Directed Dijkstra f(v) = g(v) + h(v)"
             >
               Peningkatan
             </button>
@@ -842,8 +849,8 @@ export default function App() {
             )}
           </div>
           <p className="note" style={{ margin: '0 0 10px', fontSize: 11 }}>
-            {mode === 'pre' && 'Metode: Baseline (Dijkstra MinHeap + Map/Set — 𝒪((V + E) log V))'}
-            {mode === 'post' && 'Metode: Peningkatan (Dijkstra Radix Heap + TypedArray — 𝒪(E + V log C))'}
+            {mode === 'pre' && 'Metode: Baseline (Dijkstra Standar — prioritas f(v) = g(v))'}
+            {mode === 'post' && 'Metode: Peningkatan (Goal-Directed Dijkstra — prioritas f(v) = g(v) + h(v))'}
             {mode === 'normal' && 'Pilih Baseline atau Peningkatan untuk menjalankan simulasi Dijkstra.'}
           </p>
           {mode !== 'normal' && viz && (
@@ -1112,7 +1119,7 @@ export default function App() {
             <span>{objective === 'dist' ? 'Jarak' : 'Waktu'}</span>
           </div>
           <p className="note" style={{ margin: '0 0 8px' }}>
-            Perbandingan struktur antrean prioritas pada algoritma Dijkstra murni:
+            Perbandingan Dijkstra standar vs Goal-Directed Dijkstra:
           </p>
           <div className="dock-row head">
             <span />
@@ -1123,7 +1130,7 @@ export default function App() {
             <span>
               <b>Baseline</b>
               <br />
-              <small style={{ color: 'var(--mute)', fontSize: 10 }}>MinHeap + Map/Set</small>
+              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Dijkstra f(v) = g(v)</small>
             </span>
             <span>{planPre ? num(planPre.result[objective].stats.visited) : 0}</span>
             <span>{planPre ? planPre.result[objective].stats.totalTime.toFixed(2) + ' ms' : '0.00'}</span>
@@ -1132,7 +1139,7 @@ export default function App() {
             <span>
               <b>Peningkatan</b>
               <br />
-              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Radix Heap + TypedArray</small>
+              <small style={{ color: 'var(--mute)', fontSize: 10 }}>Goal-Directed f(v) = g(v) + h(v)</small>
             </span>
             <span>{planPost ? num(planPost.result[objective].stats.visited) : 0}</span>
             <span>{planPost ? planPost.result[objective].stats.totalTime.toFixed(2) + ' ms' : '0.00'}</span>
@@ -1140,14 +1147,17 @@ export default function App() {
           {planPre && planPost && (
             <p className="dock-note">
               {(() => {
+                const vPre = planPre.result[objective].stats.visited;
+                const vPost = planPost.result[objective].stats.visited;
                 const tPre = planPre.result[objective].stats.totalTime;
                 const tPost = planPost.result[objective].stats.totalTime;
-                const speedup = tPost > 0 ? tPre / tPost : 1;
                 const cPre = planPre.result[objective].cost;
                 const cPost = planPost.result[objective].cost;
                 return (
                   <>
-                    • <b>Percepatan:</b> Radix Heap {speedup.toFixed(2)}× lebih cepat ({tPre.toFixed(2)} ms → {tPost.toFixed(2)} ms).
+                    • <b>Simpul Dikunjungi:</b> Berkurang <b>{reduction(vPost, vPre)}</b> ({num(vPre)} → {num(vPost)}) karena pencarian mengerucut menuju target.
+                    <br />
+                    • <b>Waktu Eksekusi:</b> {tPre.toFixed(2)} ms → {tPost.toFixed(2)} ms.
                     <br />
                     • <b>Optimalitas:</b> {Math.abs(cPre - cPost) < 1e-6 ? 'Jarak rute 100% identik optimal.' : 'Jarak rute optimal terkonfirmasi.'}
                   </>
@@ -1161,16 +1171,16 @@ export default function App() {
               <span><b>Baseline → Peningkatan</b></span>
             </div>
             <div className="ex-row">
-              <span>Antrean Prioritas</span>
-              <span>MinHeap → Radix Heap (33 bucket)</span>
+              <span>Rumus Prioritas</span>
+              <span>f = g(v) → f = g(v) + h(v)</span>
             </div>
             <div className="ex-row">
-              <span>Struktur Node</span>
-              <span>Map / Set → Float64Array / Uint8Array</span>
+              <span>Arah Ekspansi</span>
+              <span>Melingkar → Terarah ke target</span>
             </div>
             <div className="ex-row">
-              <span>Kompleksitas</span>
-              <span>𝒪((V + E) log V) → 𝒪(E + V log C)</span>
+              <span>Heuristik h(v)</span>
+              <span>Tidak ada → Jarak lurus Haversine</span>
             </div>
           </div>
         </div>
